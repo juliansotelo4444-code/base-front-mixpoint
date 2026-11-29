@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { IconAlerta, IconReloj, IconRecepcion } from '../components/Icons';
 import { SkeletonCard, SkeletonTable } from '../components/SkeletonLoader';
+import ObjetivoVentasCard from '../components/ObjetivoVentasCard';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(n || 0);
 
@@ -254,6 +255,16 @@ export default function Dashboard() {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* OBJETIVO MENSUAL ANIMADO ($15.000.000) */}
+            {metricsConfig.ventas && (
+                <ObjetivoVentasCard
+                    ventasActuales={Number(resumen.ventas_mes?.total || 0)}
+                    cantidadRemitos={Number(resumen.ventas_mes?.cantidad || 0)}
+                    objetivo={15000000}
+                    isTactical={isTactical}
+                />
             )}
 
             {/* VISUAL TRACKER DEL PIPELINE DE 7 ESTADOS */}
