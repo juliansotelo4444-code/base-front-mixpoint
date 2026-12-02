@@ -2507,3 +2507,27 @@ html[data-high-visibility="true"] .desktop-topbar .btn-ghost {
     border-color: #94A3B8 !important;
 }
 
+/* =========================================================
+   MAPA INTERACTIVO LEAFLET (LOGÍSTICA MIX POINT)
+   ========================================================= */
+.mp-map-div-icon {
+    background: transparent !important;
+    border: none !important;
+}
+
+.leaflet-popup-content-wrapper {
+    border-radius: 12px !important;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22) !important;
+}
+
+.leaflet-popup-content {
+    margin: 12px 14px !important;
+}
+
+.leaflet-tooltip {
+    border-radius: 8px !important;
+    padding: 6px 9px !important;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16) !important;
+}
+
+

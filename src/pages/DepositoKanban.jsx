@@ -7,6 +7,7 @@ import HojaDeRutaModal from '../components/HojaDeRutaModal';
 import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
 import TrackingDespachoModal from '../components/TrackingDespachoModal';
 import RemitoImprimible from '../components/RemitoImprimible';
+import ActiveOrdersMap from '../components/ActiveOrdersMap';
 import { formatearFecha } from '../utils/fechas';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
@@ -34,6 +35,7 @@ export default function DepositoKanban() {
     const [arrastrandoId, setArrastrandoId] = useState(null);
     const [filtroTexto, setFiltroTexto] = useState('');
     const [tabColumnaMobile, setTabColumnaMobile] = useState('todas');
+    const [vistaActual, setVistaActual] = useState('kanban'); // 'kanban' | 'mapa'
 
     // Modales
     const [hojaDeRutaOpen, setHojaDeRutaOpen] = useState(false);
@@ -69,6 +71,8 @@ export default function DepositoKanban() {
             mostrarToast(`📥 Nuevo pedido #${payload.numero} ingresó al depósito`, 'info');
         } else if (evento === 'kanban:movido') {
             mostrarToast(`📦 Pedido #${payload.numero} movido a "${payload.columna_destino}"`, 'info');
+        } else if (evento === 'remito:repartidor_asignado') {
+            mostrarToast(`🚚 Pedido #${payload.numero} asignado a ${payload.repartidor_nombre || 'Sin asignar'}`, 'info');
         } else if (evento === 'remito:editado' && remitoParaVer && Number(remitoParaVer.id) === Number(payload?.id)) {
             try {
                 const { data } = await api.client.get(`/remitos/${payload.id}`, { params: { _t: Date.now() } });
@@ -282,15 +286,35 @@ export default function DepositoKanban() {
                     </p>
                 </div>
 
-                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                    <input
-                        type="text"
-                        placeholder="🔍 Buscar remito, cliente, operario..."
-                        value={filtroTexto}
-                        onChange={(e) => setFiltroTexto(e.target.value)}
-                        className="input"
-                        style={{ width: 260, fontSize: 13 }}
-                    />
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'inline-flex', background: '#F1F5F9', padding: 3, borderRadius: 10, border: '1px solid #CBD5E1' }}>
+                        <button
+                            type="button"
+                            className={`btn btn-sm ${vistaActual === 'kanban' ? 'btn-primary' : 'btn-ghost'}`}
+                            onClick={() => setVistaActual('kanban')}
+                            style={{ fontWeight: 700, fontSize: 12.5 }}
+                        >
+                            📋 Tablero Kanban
+                        </button>
+                        <button
+                            type="button"
+                            className={`btn btn-sm ${vistaActual === 'mapa' ? 'btn-primary' : 'btn-ghost'}`}
+                            onClick={() => setVistaActual('mapa')}
+                            style={{ fontWeight: 700, fontSize: 12.5 }}
+                        >
+                            🗺️ Mapa de Pedidos
+                        </button>
+                    </div>
+                    {vistaActual === 'kanban' && (
+                        <input
+                            type="text"
+                            placeholder="🔍 Buscar remito, cliente, operario..."
+                            value={filtroTexto}
+                            onChange={(e) => setFiltroTexto(e.target.value)}
+                            className="input"
+                            style={{ width: 240, fontSize: 13 }}
+                        />
+                    )}
                     <button
                         className="btn btn-secondary"
                         onClick={cargarTablero}
@@ -302,6 +326,14 @@ export default function DepositoKanban() {
                 </div>
             </div>
 
+            {/* VISTA DE MAPA INTERACTIVO */}
+            {vistaActual === 'mapa' ? (
+                <ActiveOrdersMap
+                    onOrdersChange={() => cargarTablero()}
+                    height={560}
+                />
+            ) : (
+                <>
             {/* SELECTOR DE COLUMNAS PARA CELULARES */}
             <div className="mobile-only-cards" style={{ marginBottom: 14 }}>
                 <div className="row gap-xs" style={{ overflowX: 'auto', paddingBottom: 4 }}>
@@ -672,6 +704,8 @@ export default function DepositoKanban() {
                     </motion.div>
                 )}
             </AnimatePresence>
+                </>
+            )}
 
             {/* MODALES ADICIONALES */}
             {hojaDeRutaOpen && (

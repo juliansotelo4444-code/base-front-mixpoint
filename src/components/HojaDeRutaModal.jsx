@@ -1,22 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Modal from './Modal';
 import client from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import { buildGoogleMapsRouteUrl, esPedidoFragil } from '../utils/geocoding';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(n || 0);
 
 export default function HojaDeRutaModal({ remitoIds, onClose }) {
+    const { usuario } = useAuth();
     const [data, setData] = useState(null);
+    const [usuariosEquipo, setUsuariosEquipo] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [tab, setTab] = useState('ambos'); // 'ambos', 'picking', 'reparto'
+    const [filtroDriver, setFiltroDriver] = useState('todos'); // 'todos' | 'mio' | 'sin_asignar' | userId
 
     useEffect(() => {
         async function cargar() {
             setLoading(true);
             setError('');
             try {
-                const res = await client.post('/remitos/hoja-de-ruta', { remito_ids: remitoIds });
+                const [res, resUsers] = await Promise.all([
+                    client.post('/remitos/hoja-de-ruta', { remito_ids: remitoIds }),
+                    client.get('/usuarios/equipo').catch(() => ({ data: [] }))
+                ]);
                 setData(res.data);
+                setUsuariosEquipo(Array.isArray(resUsers.data) ? resUsers.data : []);
             } catch (err) {
                 setError(err.response?.data?.error || 'Error al generar la hoja de ruta.');
             } finally {
@@ -27,6 +36,34 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
             cargar();
         }
     }, [remitoIds]);
+
+    const remitosFiltrados = useMemo(() => {
+        const base = data?.remitos || [];
+        if (filtroDriver === 'todos') return base;
+        if (filtroDriver === 'sin_asignar') return base.filter((r) => !r.repartidor_asignado_id);
+        if (filtroDriver === 'mio') return base.filter((r) => Number(r.repartidor_asignado_id) === Number(usuario?.id));
+        return base.filter((r) => Number(r.repartidor_asignado_id) === Number(filtroDriver));
+    }, [data?.remitos, filtroDriver, usuario?.id]);
+
+    const googleMapsUrl = useMemo(() => buildGoogleMapsRouteUrl(remitosFiltrados), [remitosFiltrados]);
+
+    const totalesFiltrados = useMemo(() => {
+        const totalImporte = remitosFiltrados.reduce((acc, r) => acc + Number(r.total || 0), 0);
+        const totalKilos = remitosFiltrados.reduce((acc, r) => acc + Number(r.peso_kg || 0), 0);
+        return {
+            cantidad_remitos: remitosFiltrados.length,
+            total_kilos: filtroDriver === 'todos' ? (data?.totales?.total_kilos ?? Math.round(totalKilos * 100) / 100) : Math.round(totalKilos * 100) / 100,
+            total_importe: Math.round(totalImporte * 100) / 100
+        };
+    }, [remitosFiltrados, filtroDriver, data?.totales?.total_kilos]);
+
+    const nombreRepartidorSeleccionado = useMemo(() => {
+        if (filtroDriver === 'todos') return '____________________';
+        if (filtroDriver === 'sin_asignar') return 'Sin asignar';
+        if (filtroDriver === 'mio') return usuario?.nombre || 'Mi Ruta';
+        const u = usuariosEquipo.find((x) => String(x.id) === String(filtroDriver));
+        return u?.nombre || '____________________';
+    }, [filtroDriver, usuario?.nombre, usuariosEquipo]);
 
     function handlePrint() {
         window.print();
@@ -48,17 +85,69 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
         );
     }
 
-    const { remitos, picking, totales } = data;
+    const { picking } = data;
 
     return (
         <Modal
-            title={`Hoja de Ruta y Picking (${remitos.length} remitos)`}
+            title={`Hoja de Ruta y Picking (${remitosFiltrados.length} remitos)`}
             onClose={onClose}
             width={940}
         >
             <div className="stack gap-md">
+                {/* Selector de repartidor + Google Maps (no se imprime) */}
+                <div className="spread no-print" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 10, background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '10px 14px', borderRadius: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <label htmlFor="hoja-ruta-driver-filter" style={{ fontSize: 12.5, fontWeight: 800, color: '#1A382B' }}>
+                            🚚 Ver ruta de:
+                        </label>
+                        <select
+                            id="hoja-ruta-driver-filter"
+                            value={filtroDriver}
+                            onChange={(e) => setFiltroDriver(e.target.value)}
+                            style={{
+                                padding: '6px 10px',
+                                fontSize: 13,
+                                fontWeight: 700,
+                                borderRadius: 6,
+                                border: '1.5px solid #CBD5E1',
+                                background: '#FFFFFF',
+                                color: '#0F172A'
+                            }}
+                        >
+                            <option value="todos">Todos ({data.remitos.length})</option>
+                            <option value="mio">Mi Ruta ({usuario?.nombre || 'Yo'})</option>
+                            <option value="sin_asignar">🟡 Sin asignar</option>
+                            {usuariosEquipo
+                                .filter((u) => Number(u.id) !== Number(usuario?.id))
+                                .map((u) => (
+                                    <option key={u.id} value={String(u.id)}>
+                                        {u.nombre} ({u.rol})
+                                    </option>
+                                ))}
+                        </select>
+                    </div>
+
+                    {googleMapsUrl && (
+                        <a
+                            href={googleMapsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-sm"
+                            style={{
+                                background: '#1A73E8',
+                                color: '#FFFFFF',
+                                border: 'none',
+                                fontWeight: 700,
+                                textDecoration: 'none'
+                            }}
+                        >
+                            🧭 Abrir ruta en Google Maps ({Math.min(10, remitosFiltrados.length)})
+                        </a>
+                    )}
+                </div>
+
                 {/* Barra de acciones en pantalla (no se imprime) */}
-                <div className="spread no-print" style={{ alignItems: 'center', background: 'var(--color-surface-sunken)', padding: '10px 16px', borderRadius: 8 }}>
+                <div className="spread no-print" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, background: 'var(--color-surface-sunken)', padding: '10px 16px', borderRadius: 8 }}>
                     <div className="row gap-xs">
                         <button
                             type="button"
@@ -91,15 +180,15 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
                 <div className="dashboard-stats-grid no-print" style={{ gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
                     <div className="card card-pad text-center" style={{ padding: 12 }}>
                         <div className="muted text-xs">Total de Pedidos</div>
-                        <div style={{ fontSize: 20, fontWeight: 700 }}>{totales.cantidad_remitos}</div>
+                        <div style={{ fontSize: 20, fontWeight: 700 }}>{totalesFiltrados.cantidad_remitos}</div>
                     </div>
                     <div className="card card-pad text-center" style={{ padding: 12 }}>
                         <div className="muted text-xs">Kilos Consolidados</div>
-                        <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--color-primary)' }}>{totales.total_kilos} kg</div>
+                        <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--color-primary)' }}>{totalesFiltrados.total_kilos} kg</div>
                     </div>
                     <div className="card card-pad text-center" style={{ padding: 12 }}>
                         <div className="muted text-xs">Cobranza Prevista</div>
-                        <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--color-accent)' }}>{fmtMoney(totales.total_importe)}</div>
+                        <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--color-accent)' }}>{fmtMoney(totalesFiltrados.total_importe)}</div>
                     </div>
                 </div>
 
@@ -116,7 +205,7 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
                                     <span className="muted text-xs">Mix Point Distribuidora Mayorista · Fecha: {new Date().toLocaleDateString('es-AR')}</span>
                                 </div>
                                 <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 600 }}>
-                                    Total a Cargar: <span style={{ color: '#1a382b' }}>{totales.total_kilos} kg</span> ({picking.length} productos)
+                                    Total a Cargar: <span style={{ color: '#1a382b' }}>{totalesFiltrados.total_kilos} kg</span> ({picking.length} productos)
                                 </div>
                             </div>
 
@@ -159,10 +248,10 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
                                     <h3 style={{ margin: 0, color: '#1a382b', fontSize: 16 }}>
                                         🚚 HOJA DE RUTA DE REPARTO
                                     </h3>
-                                    <span className="muted text-xs">{totales.cantidad_remitos} entregas programadas · Repartidor: ____________________</span>
+                                    <span className="muted text-xs">{totalesFiltrados.cantidad_remitos} entregas programadas · Repartidor: <strong>{nombreRepartidorSeleccionado}</strong></span>
                                 </div>
                                 <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 600 }}>
-                                    Cobranza de Entregas: <span style={{ color: '#c88a35' }}>{fmtMoney(totales.total_importe)}</span>
+                                    Cobranza de Entregas: <span style={{ color: '#c88a35' }}>{fmtMoney(totalesFiltrados.total_importe)}</span>
                                 </div>
                             </div>
 
@@ -180,10 +269,14 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {remitos.map((r, idx) => (
+                                        {remitosFiltrados.map((r, idx) => (
                                             <tr key={r.id}>
                                                 <td className="mono muted text-center">{idx + 1}</td>
-                                                <td className="mono" style={{ fontWeight: 700 }}>{r.numero}</td>
+                                                <td className="mono" style={{ fontWeight: 700 }}>
+                                                    {r.numero}
+                                                    {esPedidoFragil(r) && <div style={{ color: '#B91C1C', fontSize: 10, fontWeight: 800 }}>⚠️ FRÁGIL</div>}
+                                                    {r.repartidor_nombre && <div style={{ color: '#2563EB', fontSize: 10 }}>{r.repartidor_nombre}</div>}
+                                                </td>
                                                 <td>
                                                     <div style={{ fontWeight: 600 }}>{r.cliente_nombre}</div>
                                                     {r.cliente_telefono && <div className="muted text-xs mono">📞 {r.cliente_telefono}</div>}

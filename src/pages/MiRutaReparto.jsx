@@ -1,9 +1,12 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import client from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import Modal from '../components/Modal';
 import MercadoPagoLiveModal from '../components/MercadoPagoLiveModal';
+import ActiveOrdersMap from '../components/ActiveOrdersMap';
 import { esFechaDeHoy, esFechaDeEsteMes, formatearFecha } from '../utils/fechas';
+import { buildGoogleMapsRouteUrl, esPedidoFragil, getDriverColor } from '../utils/geocoding';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(Number(n) || 0);
 
@@ -27,9 +30,12 @@ function formatearTelefonoWa(raw) {
 }
 
 function buildMapsUrl(remito) {
+    if (remito.lat != null && remito.lng != null && Number.isFinite(Number(remito.lat)) && Number.isFinite(Number(remito.lng))) {
+        return `https://www.google.com/maps/search/?api=1&query=${Number(remito.lat)},${Number(remito.lng)}`;
+    }
     const dir = remito.direccion_entrega || remito.cliente_direccion || '';
     const loc = remito.cliente_localidad || '';
-    const query = [dir, loc, 'Argentina'].filter(Boolean).join(', ');
+    const query = [dir, loc, 'Buenos Aires, Argentina'].filter(Boolean).join(', ');
     return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || 'Buenos Aires, Argentina')}`;
 }
 
@@ -78,9 +84,14 @@ async function comprimirImagenFile(file) {
 }
 
 export default function MiRutaReparto() {
+    const { usuario } = useAuth();
     const [remitos, setRemitos] = useState([]);
+    const [usuariosEquipo, setUsuariosEquipo] = useState([]);
     const [loading, setLoading] = useState(true);
     const [tab, setTab] = useState('ruta'); // 'ruta' | 'entregados_hoy' | 'mes'
+    const [filtroRuta, setFiltroRuta] = useState(() => (usuario?.rol === 'repartidor' ? 'mio' : 'todos'));
+    const [mostrarMapa, setMostrarMapa] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : true));
+    const [asignandoId, setAsignandoId] = useState(null);
     const [busqueda, setBusqueda] = useState('');
     const [mpTarget, setMpTarget] = useState(null);
 
@@ -98,8 +109,12 @@ export default function MiRutaReparto() {
 
     const cargar = useCallback(async () => {
         try {
-            const { data } = await client.get('/remitos', { params: { _t: Date.now() } });
-            setRemitos(Array.isArray(data) ? data : []);
+            const [resRemitos, resUsuarios] = await Promise.all([
+                client.get('/remitos', { params: { _t: Date.now() } }),
+                client.get('/usuarios/equipo').catch(() => ({ data: [] }))
+            ]);
+            setRemitos(Array.isArray(resRemitos.data) ? resRemitos.data : []);
+            setUsuariosEquipo(Array.isArray(resUsuarios.data) ? resUsuarios.data : []);
         } catch (err) {
             console.error('Error cargando ruta:', err);
         } finally {
@@ -112,16 +127,32 @@ export default function MiRutaReparto() {
     }, [cargar]);
 
     const handleSocketEvento = useCallback((evento) => {
-        if (['remito:creado', 'remito:editado', 'remito:estado_cambiado'].includes(evento)) {
+        if ([
+            'remito:creado',
+            'remito:editado',
+            'remito:estado_cambiado',
+            'remito:repartidor_asignado',
+            'remito:ubicacion_actualizada'
+        ].includes(evento)) {
             cargar();
         }
     }, [cargar]);
 
     useKanbanSocket(handleSocketEvento);
 
-    const enRutaLista = remitos.filter(r => ['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado));
-    const entregadosHoyLista = remitos.filter(r => ['entregado', 'facturado'].includes(r.estado) && esFechaDeHoy(r.fecha));
-    const delMesLista = remitos.filter(r => esFechaDeEsteMes(r.fecha) && !['cancelado', 'anulado'].includes(r.estado));
+    // Filtro por repartidor ("Ver ruta de: Todos / Mi Ruta / Sin asignar / Usuario X")
+    const remitosPorRepartidor = useMemo(() => {
+        if (filtroRuta === 'todos') return remitos;
+        if (filtroRuta === 'sin_asignar') return remitos.filter((r) => !r.repartidor_asignado_id);
+        if (filtroRuta === 'mio') {
+            return remitos.filter((r) => Number(r.repartidor_asignado_id) === Number(usuario?.id));
+        }
+        return remitos.filter((r) => Number(r.repartidor_asignado_id) === Number(filtroRuta));
+    }, [remitos, filtroRuta, usuario?.id]);
+
+    const enRutaLista = remitosPorRepartidor.filter(r => ['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado));
+    const entregadosHoyLista = remitosPorRepartidor.filter(r => ['entregado', 'facturado'].includes(r.estado) && esFechaDeHoy(r.fecha));
+    const delMesLista = remitosPorRepartidor.filter(r => esFechaDeEsteMes(r.fecha) && !['cancelado', 'anulado'].includes(r.estado));
 
     let listaBase = enRutaLista;
     if (tab === 'entregados_hoy') listaBase = entregadosHoyLista;
@@ -133,9 +164,53 @@ export default function MiRutaReparto() {
         return (
             String(r.numero || '').toLowerCase().includes(q) ||
             String(r.cliente_nombre || '').toLowerCase().includes(q) ||
+            String(r.repartidor_nombre || '').toLowerCase().includes(q) ||
             String(r.direccion_entrega || r.cliente_direccion || '').toLowerCase().includes(q)
         );
     });
+
+    // Enlace multi-parada en Google Maps para las entregas activas filtradas del repartidor seleccionado
+    const googleMapsMultiStopUrl = useMemo(
+        () => buildGoogleMapsRouteUrl(tab === 'ruta' ? filtrados : enRutaLista),
+        [tab, filtrados, enRutaLista]
+    );
+
+    // Valor sincronizado con la leyenda del ActiveOrdersMap
+    const mapDriverFilterValue = filtroRuta === 'mio' ? String(usuario?.id || '') : filtroRuta;
+
+    const handleMapFilterChange = (val) => {
+        if (val === 'todos' || val === 'sin_asignar') {
+            setFiltroRuta(val);
+        } else if (String(val) === String(usuario?.id)) {
+            setFiltroRuta('mio');
+        } else {
+            setFiltroRuta(String(val));
+        }
+    };
+
+    const handleMapOrdersChange = useCallback((evt) => {
+        if (evt?.type === 'repartidor' && evt.remito) {
+            setRemitos((prev) => prev.map((r) => (r.id === evt.remito.id ? { ...r, ...evt.remito } : r)));
+        } else if (evt?.type === 'ubicacion' && evt.remito) {
+            setRemitos((prev) => prev.map((r) => (r.id === evt.remito.id ? { ...r, lat: evt.remito.lat, lng: evt.remito.lng } : r)));
+        } else {
+            cargar();
+        }
+    }, [cargar]);
+
+    async function handleAsignarRepartidorRapido(remitoId, nuevoDriverId) {
+        setAsignandoId(remitoId);
+        try {
+            const { data } = await client.put(`/remitos/${remitoId}/repartidor`, {
+                repartidor_asignado_id: nuevoDriverId === '' ? null : Number(nuevoDriverId)
+            });
+            setRemitos((prev) => prev.map((r) => (r.id === remitoId ? { ...r, ...data } : r)));
+        } catch (err) {
+            alert(err.response?.data?.error || 'No se pudo asignar el repartidor.');
+        } finally {
+            setAsignandoId(null);
+        }
+    }
 
     function abrirModalEntrega(r) {
         setEntregaTarget(r);
@@ -191,50 +266,112 @@ export default function MiRutaReparto() {
             <div className="spread page-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
                     <h1 style={{ fontSize: 26, fontWeight: 800, margin: 0, color: 'var(--color-primary-dark)' }}>
-                        🚚 Mi Ruta de Hoy
+                        🚚 Hoja de Ruta y Mapa de Reparto
                     </h1>
                     <p className="muted text-sm" style={{ marginTop: 4 }}>
-                        Entregas activas, Google Maps, avisos por WhatsApp, pagos MP y foto de entrega
+                        Mapa interactivo de pedidos activos, asignación por repartidor, Google Maps, WhatsApp y comprobante
                     </p>
                 </div>
-                <button type="button" className="btn btn-secondary" onClick={cargar}>
-                    🔄 Actualizar ruta
-                </button>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                        type="button"
+                        className={`btn btn-sm ${mostrarMapa ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setMostrarMapa((v) => !v)}
+                        style={{ fontWeight: 700 }}
+                    >
+                        {mostrarMapa ? '🗺️ Ocultar Mapa' : '🗺️ Ver Mapa de Pedidos'}
+                    </button>
+                    {googleMapsMultiStopUrl && (
+                        <a
+                            href={googleMapsMultiStopUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-sm"
+                            style={{
+                                background: '#1A73E8',
+                                color: '#FFFFFF',
+                                border: 'none',
+                                fontWeight: 700,
+                                textDecoration: 'none'
+                            }}
+                        >
+                            🧭 Abrir ruta en Google Maps ({Math.min(10, (tab === 'ruta' ? filtrados : enRutaLista).length)})
+                        </a>
+                    )}
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={cargar}>
+                        🔄 Actualizar
+                    </button>
+                </div>
             </div>
 
-            {/* PESTAÑAS + BUSCADOR */}
+            {/* SELECTOR SUPERIOR: VER RUTA DE (TODOS / MI RUTA / USUARIO X) */}
             <div className="card card-pad" style={{ background: 'var(--color-surface)' }}>
                 <div className="stack gap-sm">
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button
-                            type="button"
-                            className={`btn btn-sm ${tab === 'ruta' ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={() => setTab('ruta')}
-                            style={{ fontWeight: 700 }}
-                        >
-                            🚚 En Ruta / Listos ({enRutaLista.length})
-                        </button>
-                        <button
-                            type="button"
-                            className={`btn btn-sm ${tab === 'entregados_hoy' ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={() => setTab('entregados_hoy')}
-                            style={{ fontWeight: 700 }}
-                        >
-                            ✅ Entregados Hoy ({entregadosHoyLista.length})
-                        </button>
-                        <button
-                            type="button"
-                            className={`btn btn-sm ${tab === 'mes' ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={() => setTab('mes')}
-                            style={{ fontWeight: 700 }}
-                        >
-                            📋 Todos del Mes ({delMesLista.length})
-                        </button>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <label htmlFor="selector-ruta-repartidor" style={{ fontSize: 13, fontWeight: 800, color: 'var(--color-primary-dark)' }}>
+                                🚚 Ver ruta de:
+                            </label>
+                            <select
+                                id="selector-ruta-repartidor"
+                                value={filtroRuta}
+                                onChange={(e) => setFiltroRuta(e.target.value)}
+                                style={{
+                                    padding: '7px 12px',
+                                    fontSize: 13.5,
+                                    fontWeight: 700,
+                                    borderRadius: 8,
+                                    border: '1.5px solid var(--color-border-strong)',
+                                    background: '#FFFFFF',
+                                    color: '#0F172A',
+                                    minWidth: 210,
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                <option value="todos">Todos los pedidos</option>
+                                <option value="mio">Mi Ruta ({usuario?.nombre || 'Yo'})</option>
+                                <option value="sin_asignar">🟡 Sin asignar</option>
+                                {usuariosEquipo
+                                    .filter((u) => Number(u.id) !== Number(usuario?.id))
+                                    .map((u) => (
+                                        <option key={u.id} value={String(u.id)}>
+                                            {u.nombre} ({u.rol})
+                                        </option>
+                                    ))}
+                            </select>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${tab === 'ruta' ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setTab('ruta')}
+                                style={{ fontWeight: 700 }}
+                            >
+                                🚚 En Ruta / Listos ({enRutaLista.length})
+                            </button>
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${tab === 'entregados_hoy' ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setTab('entregados_hoy')}
+                                style={{ fontWeight: 700 }}
+                            >
+                                ✅ Entregados Hoy ({entregadosHoyLista.length})
+                            </button>
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${tab === 'mes' ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setTab('mes')}
+                                style={{ fontWeight: 700 }}
+                            >
+                                📋 Todos del Mes ({delMesLista.length})
+                            </button>
+                        </div>
                     </div>
 
                     <input
                         type="text"
-                        placeholder="🔍 Buscar por cliente, dirección o N° remito..."
+                        placeholder="🔍 Buscar por cliente, dirección, repartidor o N° remito..."
                         value={busqueda}
                         onChange={(e) => setBusqueda(e.target.value)}
                         style={{
@@ -249,6 +386,18 @@ export default function MiRutaReparto() {
                 </div>
             </div>
 
+            {/* MAPA INTERACTIVO DE PEDIDOS ACTIVOS */}
+            {mostrarMapa && (
+                <ActiveOrdersMap
+                    remitos={remitos}
+                    usuarios={usuariosEquipo}
+                    selectedDriverFilter={mapDriverFilterValue}
+                    onSelectDriverFilter={handleMapFilterChange}
+                    onOrdersChange={handleMapOrdersChange}
+                    height={480}
+                />
+            )}
+
             {/* LISTADO DE ENTREGAS */}
             {loading ? (
                 <div className="card card-pad muted" style={{ textAlign: 'center', padding: 36 }}>
@@ -259,7 +408,7 @@ export default function MiRutaReparto() {
                     <div style={{ fontSize: 40, marginBottom: 8 }}>🚚</div>
                     <p style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>No hay pedidos en esta vista</p>
                     <p className="muted text-sm" style={{ margin: 0 }}>
-                        Cambiá de pestaña arriba o limpiá el buscador para ver más entregas.
+                        Cambiá el selector de repartidor, la pestaña arriba o limpiá el buscador para ver más entregas.
                     </p>
                 </div>
             ) : (
@@ -273,6 +422,8 @@ export default function MiRutaReparto() {
                         const estaPagado = Boolean(r.pago_validado || r.estado_pago === 'pagado');
                         const direccionMostrar = r.direccion_entrega || r.cliente_direccion || 'Sin dirección cargada';
                         const tieneFoto = Boolean(r.datos_despacho?.entrega?.foto_entrega);
+                        const fragil = esPedidoFragil(r);
+                        const driverColor = getDriverColor(r.repartidor_asignado_id, usuariosEquipo);
 
                         return (
                             <div
@@ -281,7 +432,7 @@ export default function MiRutaReparto() {
                                 style={{
                                     padding: '16px',
                                     borderRadius: 12,
-                                    borderLeft: `6px solid ${estaPagado ? '#10B981' : '#F59E0B'}`,
+                                    borderLeft: `6px solid ${r.repartidor_asignado_id ? driverColor.hex : (estaPagado ? '#10B981' : '#F59E0B')}`,
                                     background: '#FFFFFF',
                                     display: 'flex',
                                     flexDirection: 'column',
@@ -321,6 +472,19 @@ export default function MiRutaReparto() {
                                             }}>
                                                 {estaPagado ? '✓ Pagado' : '⏳ Pago Pend.'}
                                             </span>
+                                            {fragil && (
+                                                <span style={{
+                                                    fontSize: 11,
+                                                    fontWeight: 800,
+                                                    padding: '3px 8px',
+                                                    borderRadius: 6,
+                                                    background: '#FEF2F2',
+                                                    color: '#B91C1C',
+                                                    border: '1px solid #FECACA'
+                                                }}>
+                                                    ⚠️ FRÁGIL
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
 
@@ -337,6 +501,46 @@ export default function MiRutaReparto() {
                                         )}
                                         {r.bultos && (
                                             <div>📦 {r.bultos} bulto{Number(r.bultos) === 1 ? '' : 's'} {r.peso_kg ? `· ${r.peso_kg} kg` : ''}</div>
+                                        )}
+                                    </div>
+
+                                    {/* REPARTIDOR ASIGNADO + REASIGNACIÓN RÁPIDA */}
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 8,
+                                        marginTop: 4,
+                                        padding: '6px 8px',
+                                        borderRadius: 8,
+                                        background: driverColor.bg,
+                                        border: `1px solid ${driverColor.border}`
+                                    }}>
+                                        <span style={{ fontSize: 11.5, fontWeight: 800, color: driverColor.text }}>
+                                            🚚 {r.repartidor_nombre || 'Sin asignar'}
+                                        </span>
+                                        {usuariosEquipo.length > 0 && !['entregado', 'facturado', 'cancelado', 'anulado'].includes(r.estado) && (
+                                            <select
+                                                value={r.repartidor_asignado_id ?? ''}
+                                                disabled={asignandoId === r.id}
+                                                onChange={(e) => handleAsignarRepartidorRapido(r.id, e.target.value)}
+                                                style={{
+                                                    fontSize: 11.5,
+                                                    fontWeight: 700,
+                                                    padding: '3px 6px',
+                                                    borderRadius: 6,
+                                                    border: '1px solid #CBD5E1',
+                                                    background: '#FFFFFF',
+                                                    color: '#0F172A',
+                                                    maxWidth: 145
+                                                }}
+                                                title="Cambiar repartidor asignado"
+                                            >
+                                                <option value="">Sin asignar</option>
+                                                {usuariosEquipo.map((u) => (
+                                                    <option key={u.id} value={u.id}>{u.nombre}</option>
+                                                ))}
+                                            </select>
                                         )}
                                     </div>
 
