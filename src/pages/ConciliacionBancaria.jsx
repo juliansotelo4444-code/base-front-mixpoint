@@ -7,11 +7,16 @@ export default function ConciliacionBancaria() {
     const [metricas, setMetricas] = useState({
         monto_pendiente: 0,
         cantidad_pendientes: 0,
+        monto_pendiente_entradas: 0,
+        cantidad_pendientes_entradas: 0,
+        monto_pendiente_salidas: 0,
+        cantidad_pendientes_salidas: 0,
         monto_conciliado_mes: 0,
         cantidad_conciliados_mes: 0
     });
     const [clientes, setClientes] = useState([]);
     const [estadoFiltro, setEstadoFiltro] = useState('pendiente');
+    const [tipoFiltro, setTipoFiltro] = useState('todos');
     const [cuentaFiltro, setCuentaFiltro] = useState('');
     const [cargando, setCargando] = useState(false);
     const [importando, setImportando] = useState(false);
@@ -61,9 +66,13 @@ export default function ConciliacionBancaria() {
     async function cargarDatos() {
         setCargando(true);
         try {
+            const params = new URLSearchParams({ estado: estadoFiltro });
+            if (cuentaFiltro) params.set('cuenta_origen', cuentaFiltro);
+            if (tipoFiltro !== 'todos') params.set('tipo_movimiento', tipoFiltro);
+
             const [metData, movData, cliData] = await Promise.all([
                 api.get('/conciliacion/metricas'),
-                api.get(`/conciliacion?estado=${estadoFiltro}${cuentaFiltro ? `&cuenta_origen=${cuentaFiltro}` : ''}`),
+                api.get(`/conciliacion?${params.toString()}`),
                 api.get('/clientes')
             ]);
             setMetricas(metData);
@@ -82,7 +91,7 @@ export default function ConciliacionBancaria() {
 
     useEffect(() => {
         cargarDatos();
-    }, [estadoFiltro, cuentaFiltro]);
+    }, [estadoFiltro, tipoFiltro, cuentaFiltro]);
 
     async function handleSincronizarMp() {
         setSincronizandoMp(true);
@@ -261,7 +270,7 @@ export default function ConciliacionBancaria() {
                     >
                         <IconBanco /> {mostrarImportador ? 'Cerrar Importador' : 'Importar Extracto'}
                     </button>
-                    {estadoFiltro === 'pendiente' && movimientos.some(m => m.cliente_id) && (
+                    {estadoFiltro === 'pendiente' && movimientos.some(m => m.cliente_id && m.tipo_movimiento !== 'salida') && (
                         <button
                             type="button"
                             className="btn btn-primary"
@@ -392,20 +401,30 @@ export default function ConciliacionBancaria() {
             )}
 
             {/* TARJETAS KPI */}
-            <div className="stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16, marginBottom: 20 }}>
-                <div className="card stat-card" style={{ padding: 18, borderLeft: '4px solid #f59e0b', background: '#FFFFFF' }}>
-                    <div className="stat-label" style={{ fontSize: 12, color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Pendiente por Conciliar</div>
-                    <div className="stat-value mono" style={{ fontSize: 24, fontWeight: 700, color: '#b45309', marginTop: 4 }}>
-                        {fmtDinero(metricas.monto_pendiente)}
+            <div className="stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16, marginBottom: 20 }}>
+                <div className="card stat-card" style={{ padding: 18, borderLeft: '4px solid #059669', background: '#FFFFFF' }}>
+                    <div className="stat-label" style={{ fontSize: 12, color: '#047857', textTransform: 'uppercase', fontWeight: 700 }}>⬇️ Entradas Pendientes</div>
+                    <div className="stat-value mono" style={{ fontSize: 22, fontWeight: 800, color: '#047857', marginTop: 4 }}>
+                        + {fmtDinero(metricas.monto_pendiente_entradas ?? metricas.monto_pendiente)}
                     </div>
                     <div className="stat-sub" style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                        {metricas.cantidad_pendientes} transferencias recibidas
+                        {metricas.cantidad_pendientes_entradas ?? metricas.cantidad_pendientes} cobro(s) por conciliar
+                    </div>
+                </div>
+
+                <div className="card stat-card" style={{ padding: 18, borderLeft: '4px solid #DC2626', background: '#FFFFFF' }}>
+                    <div className="stat-label" style={{ fontSize: 12, color: '#B91C1C', textTransform: 'uppercase', fontWeight: 700 }}>⬆️ Salidas Detectadas</div>
+                    <div className="stat-value mono" style={{ fontSize: 22, fontWeight: 800, color: '#B91C1C', marginTop: 4 }}>
+                        - {fmtDinero(metricas.monto_pendiente_salidas)}
+                    </div>
+                    <div className="stat-sub" style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
+                        {metricas.cantidad_pendientes_salidas || 0} transferencia(s)/pago(s) enviados
                     </div>
                 </div>
 
                 <div className="card stat-card" style={{ padding: 18, borderLeft: '4px solid #10b981', background: '#FFFFFF' }}>
                     <div className="stat-label" style={{ fontSize: 12, color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Conciliado este Mes</div>
-                    <div className="stat-value mono" style={{ fontSize: 24, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                    <div className="stat-value mono" style={{ fontSize: 22, fontWeight: 800, color: '#047857', marginTop: 4 }}>
                         {fmtDinero(metricas.monto_conciliado_mes)}
                     </div>
                     <div className="stat-sub" style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
@@ -484,39 +503,70 @@ export default function ConciliacionBancaria() {
                 </div>
             )}
 
-            {/* PESTAÑAS DE FILTRO */}
-            <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--color-border)', marginBottom: 16 }}>
-                {[
-                    { id: 'pendiente', label: `Pendientes (${metricas.cantidad_pendientes})` },
-                    { id: 'conciliado', label: 'Conciliados' },
-                    { id: 'descartado', label: 'Descartados' },
-                    { id: 'todos', label: 'Todos los Movimientos' }
-                ].map(tab => (
-                    <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setEstadoFiltro(tab.id)}
-                        style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: '10px 16px',
-                            color: estadoFiltro === tab.id ? 'var(--color-primary-dark)' : 'var(--color-text-muted)',
-                            borderBottom: estadoFiltro === tab.id ? '2px solid var(--color-primary)' : '2px solid transparent',
-                            fontWeight: estadoFiltro === tab.id ? 700 : 500,
-                            cursor: 'pointer',
-                            fontSize: 13
-                        }}
-                    >
-                        {tab.label}
-                    </button>
-                ))}
+            {/* PESTAÑAS DE FILTRO + SENTIDO ENTRADA/SALIDA */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, borderBottom: '1px solid var(--color-border)', marginBottom: 16, paddingBottom: 4 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {[
+                        { id: 'pendiente', label: `Pendientes (${metricas.cantidad_pendientes})` },
+                        { id: 'conciliado', label: 'Conciliados' },
+                        { id: 'descartado', label: 'Descartados' },
+                        { id: 'todos', label: 'Todos los Movimientos' }
+                    ].map(tab => (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setEstadoFiltro(tab.id)}
+                            style={{
+                                background: 'none',
+                                border: 'none',
+                                padding: '10px 16px',
+                                color: estadoFiltro === tab.id ? 'var(--color-primary-dark)' : 'var(--color-text-muted)',
+                                borderBottom: estadoFiltro === tab.id ? '2px solid var(--color-primary)' : '2px solid transparent',
+                                fontWeight: estadoFiltro === tab.id ? 700 : 500,
+                                cursor: 'pointer',
+                                fontSize: 13
+                            }}
+                        >
+                            {tab.label}
+                        </button>
+                    ))}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
+                    <div style={{ display: 'inline-flex', background: '#F1F5F9', padding: 3, borderRadius: 8, border: '1px solid var(--color-border)' }}>
+                        {[
+                            { id: 'todos', label: 'Todos' },
+                            { id: 'entrada', label: '⬇️ Entradas' },
+                            { id: 'salida', label: '⬆️ Salidas' }
+                        ].map((opt) => (
+                            <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setTipoFiltro(opt.id)}
+                                style={{
+                                    border: 'none',
+                                    borderRadius: 6,
+                                    padding: '5px 10px',
+                                    fontSize: 12,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    background: tipoFiltro === opt.id ? '#FFFFFF' : 'transparent',
+                                    color: tipoFiltro === opt.id ? '#0F172A' : '#64748B',
+                                    boxShadow: tipoFiltro === opt.id ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
+                                }}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
             </div>
 
             {/* TABLA DE MOVIMIENTOS */}
             <div className="card" style={{ padding: 16, background: '#FFFFFF' }}>
                 {movimientos.length === 0 ? (
                     <div style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: 13.5 }}>
-                        No hay transferencias en este estado.
+                        {cargando ? 'Cargando movimientos...' : 'No hay transferencias en este estado.'}
                     </div>
                 ) : (
                     <div className="table-wrap">
@@ -524,6 +574,7 @@ export default function ConciliacionBancaria() {
                             <thead>
                                 <tr>
                                     <th>Fecha</th>
+                                    <th>Tipo</th>
                                     <th>Origen</th>
                                     <th>Detalle / Titular</th>
                                     <th className="text-right">Monto</th>
@@ -535,12 +586,26 @@ export default function ConciliacionBancaria() {
                             <tbody>
                                 {movimientos.map(m => {
                                     const esPendiente = m.estado === 'pendiente';
-                                    const tieneSugerencia = Boolean(m.cliente_id);
+                                    const esSalida = m.tipo_movimiento === 'salida';
 
                                     return (
                                         <tr key={m.id}>
                                             <td className="mono text-xs" style={{ whiteSpace: 'nowrap' }}>
                                                 {m.fecha_movimiento}
+                                            </td>
+                                            <td>
+                                                <span style={{
+                                                    padding: '2px 8px',
+                                                    borderRadius: 10,
+                                                    fontSize: 10.5,
+                                                    fontWeight: 800,
+                                                    background: esSalida ? '#FEE2E2' : '#DCFCE7',
+                                                    color: esSalida ? '#B91C1C' : '#166534',
+                                                    border: `1px solid ${esSalida ? '#FECACA' : '#86EFAC'}`,
+                                                    whiteSpace: 'nowrap'
+                                                }}>
+                                                    {esSalida ? '⬆️ SALIDA' : '⬇️ ENTRADA'}
+                                                </span>
                                             </td>
                                             <td>
                                                 <span style={{
@@ -561,11 +626,15 @@ export default function ConciliacionBancaria() {
                                                     <div className="muted mono" style={{ fontSize: 11 }}>Comp: {m.comprobante_nro}</div>
                                                 )}
                                             </td>
-                                            <td className="text-right mono" style={{ fontWeight: 700, color: '#047857', fontSize: 13.5 }}>
-                                                {fmtDinero(m.monto)}
+                                            <td className="text-right mono" style={{ fontWeight: 800, color: esSalida ? '#B91C1C' : '#047857', fontSize: 13.5, whiteSpace: 'nowrap' }}>
+                                                {esSalida ? `- ${fmtDinero(m.monto)}` : `+ ${fmtDinero(m.monto)}`}
                                             </td>
                                             <td>
-                                                {esPendiente ? (
+                                                {esSalida ? (
+                                                    <span className="muted" style={{ fontSize: 11.5 }}>
+                                                        Egreso / Transferencia saliente
+                                                    </span>
+                                                ) : esPendiente ? (
                                                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                                                         <select
                                                             className="form-control"
@@ -614,18 +683,20 @@ export default function ConciliacionBancaria() {
                                             <td style={{ padding: '10px', textAlign: 'center' }}>
                                                 {esPendiente ? (
                                                     <div className="row gap-xs" style={{ justifyContent: 'center' }}>
-                                                        <button
-                                                            className="btn btn-primary btn-sm"
-                                                            onClick={() => handleConciliarIndividual(m.id, m.cliente_id, m.remito_id)}
-                                                            title="Imputar pago a cuenta corriente"
-                                                            style={{ padding: '4px 8px', fontSize: 11 }}
-                                                        >
-                                                            <IconCheck style={{ width: 14, height: 14 }} /> Conciliar
-                                                        </button>
+                                                        {!esSalida && (
+                                                            <button
+                                                                className="btn btn-primary btn-sm"
+                                                                onClick={() => handleConciliarIndividual(m.id, m.cliente_id, m.remito_id)}
+                                                                title="Imputar pago a cuenta corriente"
+                                                                style={{ padding: '4px 8px', fontSize: 11 }}
+                                                            >
+                                                                <IconCheck style={{ width: 14, height: 14 }} /> Conciliar
+                                                            </button>
+                                                        )}
                                                         <button
                                                             className="btn btn-ghost btn-sm"
                                                             onClick={() => handleDescartar(m.id)}
-                                                            title="Descartar movimiento"
+                                                            title={esSalida ? 'Archivar / descartar egreso' : 'Descartar movimiento'}
                                                             style={{ color: '#ef4444', padding: '4px 6px' }}
                                                         >
                                                             <IconClose style={{ width: 14, height: 14 }} />

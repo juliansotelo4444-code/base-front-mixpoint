@@ -1,12 +1,26 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import Modal from '../components/Modal';
 import MercadoPagoLiveModal from '../components/MercadoPagoLiveModal';
 import ActiveOrdersMap from '../components/ActiveOrdersMap';
+import RemitoImprimible from '../components/RemitoImprimible';
+import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
+import HojaDeRutaModal from '../components/HojaDeRutaModal';
+import CuentaCorrienteModal from '../components/CuentaCorrienteModal';
 import { esFechaDeHoy, esFechaDeEsteMes, formatearFecha } from '../utils/fechas';
-import { buildGoogleMapsRouteUrl, esPedidoFragil, getDriverColor } from '../utils/geocoding';
+import {
+    buildGoogleMapsRouteUrl,
+    esPedidoFragil,
+    getDriverColor,
+    ordenarParadasDesdeDeposito,
+    haversineKm,
+    DEPOSITO_MIXPOINT,
+    extraerLocalidadDeDireccion
+} from '../utils/geocoding';
+import { getPendingEntregas, enqueueEntrega, syncPendingEntregas, OFFLINE_QUEUE_EVENT } from '../utils/offlineQueue';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(Number(n) || 0);
 
@@ -29,22 +43,54 @@ function formatearTelefonoWa(raw) {
     return tel;
 }
 
+async function copiarTextoSeguro(texto) {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(texto);
+            return true;
+        }
+    } catch {
+        // Fallback para HTTP o WebViews móviles sin permiso Clipboard API
+    }
+    try {
+        const textarea = document.createElement('textarea');
+        textarea.value = texto;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.top = '-9999px';
+        textarea.style.left = '-9999px';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        const copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        return Boolean(copied);
+    } catch {
+        return false;
+    }
+}
+
 function buildMapsUrl(remito) {
     if (remito.lat != null && remito.lng != null && Number.isFinite(Number(remito.lat)) && Number.isFinite(Number(remito.lng))) {
         return `https://www.google.com/maps/search/?api=1&query=${Number(remito.lat)},${Number(remito.lng)}`;
     }
     const dir = remito.direccion_entrega || remito.cliente_direccion || '';
     const loc = remito.cliente_localidad || '';
-    const query = [dir, loc, 'Buenos Aires, Argentina'].filter(Boolean).join(', ');
+    const yaTieneProvincia = /(neuqu[eé]n|c[oó]rdoba|santa fe|mendoza|salta|tucum[aá]n|entre r[ií]os|chaco|corrientes|misiones|san juan|san luis|jujuy|chubut|r[ií]o negro|la pampa|santa cruz|tierra del fuego|caba|capital federal|buenos aires|argentina)/i.test(`${dir} ${loc}`);
+    const sufijo = yaTieneProvincia ? 'Argentina' : 'Buenos Aires, Argentina';
+    const query = [dir, loc, sufijo].filter(Boolean).join(', ');
     return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || 'Buenos Aires, Argentina')}`;
 }
 
 function buildWaEtaUrl(remito, tipo) {
     const tel = formatearTelefonoWa(remito.cliente_telefono);
     const nombre = remito.cliente_nombre || 'Cliente';
+    const trackLine = remito.tracking_token
+        ? `\nSeguí tu pedido en vivo acá: ${window.location.origin}/seguimiento/${remito.tracking_token}`
+        : '';
     const msg = tipo === 'llegando'
-        ? `¡Hola ${nombre}! Somos del reparto de *Distribuidora Mix Point* 🚚. Ya estamos llegando en los próximos minutos con tu pedido *#${remito.numero}*. ¡Gracias!`
-        : `¡Hola ${nombre}! Somos del reparto de *Distribuidora Mix Point* 🚚. Ya salimos en ruta con tu pedido *#${remito.numero}* (Total: ${fmtMoney(remito.total)}). ¡Cualquier consulta respondé por acá!`;
+        ? `¡Hola ${nombre}! Somos del reparto de *Distribuidora Mix Point* 🚚. Ya estamos llegando en los próximos minutos con tu pedido *#${remito.numero}*.${trackLine}\n¡Gracias!`
+        : `¡Hola ${nombre}! Somos del reparto de *Distribuidora Mix Point* 🚚. Ya salimos en ruta con tu pedido *#${remito.numero}* (Total: ${fmtMoney(remito.total)}).${trackLine}\n¡Cualquier consulta respondé por acá!`;
     return tel.length >= 10
         ? `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`
         : `https://wa.me/?text=${encodeURIComponent(msg)}`;
@@ -84,7 +130,7 @@ async function comprimirImagenFile(file) {
 }
 
 export default function MiRutaReparto() {
-    const { usuario } = useAuth();
+    const { usuario, tienePermiso } = useAuth();
     const [remitos, setRemitos] = useState([]);
     const [usuariosEquipo, setUsuariosEquipo] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -92,14 +138,34 @@ export default function MiRutaReparto() {
     const [filtroRuta, setFiltroRuta] = useState(() => (usuario?.rol === 'repartidor' ? 'mio' : 'todos'));
     const [mostrarMapa, setMostrarMapa] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : true));
     const [asignandoId, setAsignandoId] = useState(null);
+    const [cambiandoEstadoId, setCambiandoEstadoId] = useState(null);
+    const [cargandoDetalleId, setCargandoDetalleId] = useState(null);
+    const [trackingCopiadoId, setTrackingCopiadoId] = useState(null);
+    const [pendientesOffline, setPendientesOffline] = useState(() => getPendingEntregas());
+    const [sincronizandoOffline, setSincronizandoOffline] = useState(false);
+    const [avisoRuta, setAvisoRuta] = useState('');
     const [busqueda, setBusqueda] = useState('');
+    const [ordenarPorCercania, setOrdenarPorCercania] = useState(true);
+    const [iniciandoRuta, setIniciandoRuta] = useState(false);
+    const [editandoDirId, setEditandoDirId] = useState(null);
+    const [dirEditTexto, setDirEditTexto] = useState('');
+    const [guardandoDirId, setGuardandoDirId] = useState(null);
     const [mpTarget, setMpTarget] = useState(null);
 
-    // Modal confirmar entrega + foto
+    // Modales integrados con el resto del ERP
+    const [remitoImprimir, setRemitoImprimir] = useState(null);
+    const [etiquetaTarget, setEtiquetaTarget] = useState(null);
+    const [hojaDeRutaOpen, setHojaDeRutaOpen] = useState(false);
+    const [ctaCteCliente, setCtaCteCliente] = useState(null);
+
+    // Modal confirmar entrega + foto + cobranza
     const [entregaTarget, setEntregaTarget] = useState(null);
     const [recibidoPor, setRecibidoPor] = useState('');
     const [notasEntrega, setNotasEntrega] = useState('');
     const [fotoPreview, setFotoPreview] = useState(null);
+    const [registrarCobro, setRegistrarCobro] = useState(false);
+    const [medioPagoCobro, setMedioPagoCobro] = useState('efectivo');
+    const [montoCobro, setMontoCobro] = useState('');
     const [comprimiendoFoto, setComprimiendoFoto] = useState(false);
     const [guardandoEntrega, setGuardandoEntrega] = useState(false);
     const [errorEntrega, setErrorEntrega] = useState('');
@@ -126,13 +192,47 @@ export default function MiRutaReparto() {
         cargar();
     }, [cargar]);
 
+    const sincronizarColaOffline = useCallback(async () => {
+        if (!navigator.onLine || getPendingEntregas().length === 0) return;
+        setSincronizandoOffline(true);
+        try {
+            const { sincronizadas } = await syncPendingEntregas(client);
+            setPendientesOffline(getPendingEntregas());
+            if (sincronizadas > 0) {
+                setAvisoRuta(`✅ ${sincronizadas} entrega(s) offline sincronizadas correctamente.`);
+                setTimeout(() => setAvisoRuta(''), 4500);
+                await cargar();
+            }
+        } finally {
+            setSincronizandoOffline(false);
+        }
+    }, [cargar]);
+
+    useEffect(() => {
+        const refreshQueue = () => setPendientesOffline(getPendingEntregas());
+        window.addEventListener(OFFLINE_QUEUE_EVENT, refreshQueue);
+        window.addEventListener('online', sincronizarColaOffline);
+        if (navigator.onLine && getPendingEntregas().length > 0) {
+            sincronizarColaOffline();
+        }
+        return () => {
+            window.removeEventListener(OFFLINE_QUEUE_EVENT, refreshQueue);
+            window.removeEventListener('online', sincronizarColaOffline);
+        };
+    }, [sincronizarColaOffline]);
+
     const handleSocketEvento = useCallback((evento) => {
         if ([
             'remito:creado',
             'remito:editado',
             'remito:estado_cambiado',
+            'remito:pago_cambiado',
             'remito:repartidor_asignado',
-            'remito:ubicacion_actualizada'
+            'remito:ubicacion_actualizada',
+            'kanban:movido',
+            'kanban:batch_actualizado',
+            'remito:asignado',
+            'remito:liberado'
         ].includes(evento)) {
             cargar();
         }
@@ -154,20 +254,62 @@ export default function MiRutaReparto() {
     const entregadosHoyLista = remitosPorRepartidor.filter(r => ['entregado', 'facturado'].includes(r.estado) && esFechaDeHoy(r.fecha));
     const delMesLista = remitosPorRepartidor.filter(r => esFechaDeEsteMes(r.fecha) && !['cancelado', 'anulado'].includes(r.estado));
 
+    const kpisRuta = useMemo(() => {
+        const totalBultos = enRutaLista.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
+        const totalKg = Math.round(enRutaLista.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 100) / 100;
+        const aCobrar = enRutaLista.filter((r) => !(r.pago_validado || r.estado_pago === 'pagado'));
+        const yaPagados = enRutaLista.filter((r) => Boolean(r.pago_validado || r.estado_pago === 'pagado'));
+        return {
+            paradas: enRutaLista.length,
+            totalBultos,
+            totalKg,
+            aCobrarCount: aCobrar.length,
+            aCobrarMonto: aCobrar.reduce((acc, r) => acc + (Number(r.total) || 0), 0),
+            pagadosCount: yaPagados.length,
+            pagadosMonto: yaPagados.reduce((acc, r) => acc + (Number(r.total) || 0), 0),
+            entregadosHoyCount: entregadosHoyLista.length,
+            entregadosHoyMonto: entregadosHoyLista.reduce((acc, r) => acc + (Number(r.total) || 0), 0)
+        };
+    }, [enRutaLista, entregadosHoyLista]);
+
     let listaBase = enRutaLista;
     if (tab === 'entregados_hoy') listaBase = entregadosHoyLista;
     else if (tab === 'mes') listaBase = delMesLista;
 
-    const filtrados = listaBase.filter((r) => {
-        if (!busqueda.trim()) return true;
-        const q = busqueda.toLowerCase();
-        return (
-            String(r.numero || '').toLowerCase().includes(q) ||
-            String(r.cliente_nombre || '').toLowerCase().includes(q) ||
-            String(r.repartidor_nombre || '').toLowerCase().includes(q) ||
-            String(r.direccion_entrega || r.cliente_direccion || '').toLowerCase().includes(q)
-        );
-    });
+    const filtrados = useMemo(() => {
+        const filtradosBase = listaBase.filter((r) => {
+            if (!busqueda.trim()) return true;
+            const q = busqueda.toLowerCase();
+            return (
+                String(r.numero || '').toLowerCase().includes(q) ||
+                String(r.cliente_nombre || '').toLowerCase().includes(q) ||
+                String(r.repartidor_nombre || '').toLowerCase().includes(q) ||
+                String(r.direccion_entrega || r.cliente_direccion || '').toLowerCase().includes(q) ||
+                String(r.cliente_localidad || '').toLowerCase().includes(q)
+            );
+        });
+
+        if (tab === 'ruta' && ordenarPorCercania) {
+            const { ordenados } = ordenarParadasDesdeDeposito(filtradosBase);
+            const idsOrdenados = new Set(ordenados.map((r) => r.id));
+            const conOrden = ordenados.map((r, idx) => ({
+                ...r,
+                _paradaNum: idx + 1,
+                _kmDesdeDeposito: Math.round(haversineKm(DEPOSITO_MIXPOINT.lat, DEPOSITO_MIXPOINT.lng, Number(r.lat), Number(r.lng)) * 10) / 10
+            }));
+            const sinCoords = filtradosBase
+                .filter((r) => !idsOrdenados.has(r.id))
+                .map((r) => ({ ...r, _paradaNum: null, _kmDesdeDeposito: null }));
+            return [...conOrden, ...sinCoords];
+        }
+
+        return filtradosBase;
+    }, [listaBase, busqueda, tab, ordenarPorCercania]);
+
+    const pendientesSalidaRuta = useMemo(
+        () => (tab === 'ruta' ? filtrados.filter((r) => ['pendiente', 'en_preparacion'].includes(r.estado)) : []),
+        [tab, filtrados]
+    );
 
     // Enlace multi-parada en Google Maps para las entregas activas filtradas del repartidor seleccionado
     const googleMapsMultiStopUrl = useMemo(
@@ -192,7 +334,7 @@ export default function MiRutaReparto() {
         if (evt?.type === 'repartidor' && evt.remito) {
             setRemitos((prev) => prev.map((r) => (r.id === evt.remito.id ? { ...r, ...evt.remito } : r)));
         } else if (evt?.type === 'ubicacion' && evt.remito) {
-            setRemitos((prev) => prev.map((r) => (r.id === evt.remito.id ? { ...r, lat: evt.remito.lat, lng: evt.remito.lng } : r)));
+            setRemitos((prev) => prev.map((r) => (r.id === evt.remito.id ? { ...r, ...evt.remito } : r)));
         } else {
             cargar();
         }
@@ -212,11 +354,148 @@ export default function MiRutaReparto() {
         }
     }
 
+    async function abrirDetalleRemito(r, modo = 'remito') {
+        setCargandoDetalleId(r.id);
+        try {
+            const { data } = await client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
+            if (modo === 'etiquetas') {
+                setEtiquetaTarget(data);
+            } else {
+                setRemitoImprimir(data);
+            }
+        } catch (err) {
+            alert(err.response?.data?.error || 'No se pudo abrir el detalle del remito.');
+        } finally {
+            setCargandoDetalleId(null);
+        }
+    }
+
+    function abrirCtaCte(r) {
+        if (!r.cliente_id) return;
+        setCtaCteCliente({
+            id: r.cliente_id,
+            razon_social: r.cliente_nombre,
+            telefono: r.cliente_telefono,
+            saldo_cuenta: Number(r.cliente_saldo_cuenta) || 0
+        });
+    }
+
+    async function handleMarcarEnCamino(r) {
+        setCambiandoEstadoId(r.id);
+        try {
+            await client.put(`/remitos/${r.id}/estado`, { estado: 'en_camino' });
+            await cargar();
+        } catch (err) {
+            alert(err.response?.data?.error || 'No se pudo marcar el pedido en camino.');
+        } finally {
+            setCambiandoEstadoId(null);
+        }
+    }
+
+    async function handleSalirConRuta() {
+        if (iniciandoRuta || pendientesSalidaRuta.length === 0) return;
+        const ok = window.confirm(
+            `¿Pasar ${pendientesSalidaRuta.length} pedido(s) visibles de Pendiente / En Prep. a "En Camino"?`
+        );
+        if (!ok) return;
+        setIniciandoRuta(true);
+        let actualizados = 0;
+        let fallidos = 0;
+        try {
+            for (const ped of pendientesSalidaRuta) {
+                try {
+                    await client.put(`/remitos/${ped.id}/estado`, { estado: 'en_camino' });
+                    actualizados++;
+                } catch {
+                    fallidos++;
+                }
+            }
+            await cargar();
+            setAvisoRuta(
+                fallidos > 0
+                    ? `🚚 ${actualizados} pedido(s) pasaron a En Camino (${fallidos} no se pudieron actualizar).`
+                    : `🚚 ¡Ruta iniciada! ${actualizados} pedido(s) pasaron a En Camino.`
+            );
+            setTimeout(() => setAvisoRuta(''), 5000);
+        } finally {
+            setIniciandoRuta(false);
+        }
+    }
+
+    async function handleGuardarDireccionCard(e, r) {
+        e.preventDefault();
+        const nuevaDir = dirEditTexto.trim();
+        if (!nuevaDir || guardandoDirId === r.id) return;
+        setGuardandoDirId(r.id);
+        try {
+            const locExtraida = extraerLocalidadDeDireccion(nuevaDir, '');
+            const { data } = await client.post(`/remitos/${r.id}/geocodificar`, {
+                direccion_entrega: nuevaDir,
+                localidad: locExtraida || r.cliente_localidad || '',
+                actualizar_cliente: true
+            });
+            setRemitos((prev) => prev.map((it) => (
+                it.id === r.id
+                    ? {
+                        ...it,
+                        direccion_entrega: data.direccion_entrega ?? nuevaDir,
+                        cliente_localidad: data.cliente_localidad ?? it.cliente_localidad,
+                        ...(data.ok ? { lat: data.lat, lng: data.lng } : {})
+                    }
+                    : it
+            )));
+            if (data.ok) {
+                setEditandoDirId(null);
+                const prec = data.precision === 'exacta' ? 'exacta' : 'por localidad';
+                setAvisoRuta(`📍 ${r.numero}: dirección actualizada y ubicada (${prec}${data.fuente ? ` · ${data.fuente}` : ''}).`);
+            } else {
+                setAvisoRuta(`✏️ ${r.numero}: ${data.motivo || 'Dirección guardada, pero no se encontró en el mapa.'}`);
+            }
+            setTimeout(() => setAvisoRuta(''), 5000);
+        } catch (err) {
+            alert(err.response?.data?.error || 'No se pudo actualizar ni geocodificar la dirección.');
+        } finally {
+            setGuardandoDirId(null);
+        }
+    }
+
+    async function handleCopiarTracking(r) {
+        setCargandoDetalleId(r.id);
+        try {
+            let token = r.tracking_token;
+            if (!token) {
+                const { data } = await client.post(`/remitos/${r.id}/tracking-token`);
+                token = data.tracking_token;
+                setRemitos((prev) => prev.map((it) => (it.id === r.id ? { ...it, tracking_token: token } : it)));
+            }
+            const url = `${window.location.origin}/seguimiento/${token}`;
+            const copiado = await copiarTextoSeguro(url);
+            setTrackingCopiadoId(r.id);
+            if (copiado) {
+                setAvisoRuta(`🔗 Link de seguimiento de ${r.numero} copiado al portapapeles.`);
+            } else {
+                setAvisoRuta(`🔗 Link de seguimiento de ${r.numero}: ${url}`);
+                window.prompt('Copiá este link de seguimiento:', url);
+            }
+            setTimeout(() => {
+                setTrackingCopiadoId((prev) => (prev === r.id ? null : prev));
+                setAvisoRuta((prev) => (prev.includes(r.numero) ? '' : prev));
+            }, copiado ? 3000 : 8000);
+        } catch (err) {
+            alert(err.response?.data?.error || 'No se pudo generar el enlace de seguimiento.');
+        } finally {
+            setCargandoDetalleId(null);
+        }
+    }
+
     function abrirModalEntrega(r) {
         setEntregaTarget(r);
         setRecibidoPor(r.datos_despacho?.entrega?.recibido_por || '');
         setNotasEntrega(r.datos_despacho?.entrega?.notas_entrega || '');
         setFotoPreview(r.datos_despacho?.entrega?.foto_entrega || null);
+        setRegistrarCobro(false);
+        setMedioPagoCobro('efectivo');
+        setMontoCobro(String(Number(r.total) || 0));
         setErrorEntrega('');
     }
 
@@ -240,6 +519,34 @@ export default function MiRutaReparto() {
         if (!entregaTarget) return;
         setGuardandoEntrega(true);
         setErrorEntrega('');
+
+        const guardarEnColaOffline = () => {
+            enqueueEntrega({
+                remitoId: entregaTarget.id,
+                numero: entregaTarget.numero,
+                clienteId: entregaTarget.cliente_id,
+                estadoActual: entregaTarget.estado,
+                totalRemito: Number(entregaTarget.total) || 0,
+                recibidoPor,
+                notasEntrega,
+                fotoPreview,
+                registrarCobro,
+                medioPagoCobro,
+                montoCobro
+            });
+            setPendientesOffline(getPendingEntregas());
+            setAvisoRuta(`📡 Sin conexión: entrega de ${entregaTarget.numero} guardada en cola offline. Se enviará al volver la señal.`);
+            setTimeout(() => setAvisoRuta(''), 6000);
+            setEntregaTarget(null);
+        };
+
+        if (!navigator.onLine) {
+            guardarEnColaOffline();
+            setGuardandoEntrega(false);
+            return;
+        }
+
+        let entregaMarcada = false;
         try {
             if (recibidoPor.trim() || notasEntrega.trim() || fotoPreview) {
                 await client.post(`/remitos/${entregaTarget.id}/comprobante-entrega`, {
@@ -251,10 +558,42 @@ export default function MiRutaReparto() {
             if (entregaTarget.estado !== 'entregado') {
                 await client.put(`/remitos/${entregaTarget.id}/estado`, { estado: 'entregado' });
             }
+            entregaMarcada = true;
+
+            const montoNum = Number(montoCobro);
+            if (registrarCobro && montoNum > 0) {
+                try {
+                    await client.post('/cuenta-corriente', {
+                        entidad_tipo: 'cliente',
+                        entidad_id: entregaTarget.cliente_id,
+                        tipo: 'cobro',
+                        monto: montoNum,
+                        medio_pago: medioPagoCobro,
+                        observaciones: `Cobro en entrega remito ${entregaTarget.numero}`
+                    });
+                    const totalRemito = Number(entregaTarget.total) || 0;
+                    await client.put(`/remitos/${entregaTarget.id}/estado-pago`, {
+                        estado_pago: montoNum >= totalRemito ? 'pagado' : 'parcial',
+                        metodo_pago: medioPagoCobro
+                    });
+                } catch (cobroErr) {
+                    const errMsg = cobroErr.response?.data?.error || cobroErr.message || 'Error al registrar cobro';
+                    setEntregaTarget((prev) => (prev ? { ...prev, estado: 'entregado' } : null));
+                    await cargar();
+                    setErrorEntrega(
+                        `El remito quedó ENTREGADO, pero no se pudo registrar el cobro: ${errMsg}. Podés registrarlo desde Cuenta Corriente.`
+                    );
+                    return;
+                }
+            }
             setEntregaTarget(null);
             await cargar();
         } catch (err) {
-            setErrorEntrega(err.response?.data?.error || err.message || 'No se pudo registrar la entrega.');
+            if (!err.response && !entregaMarcada) {
+                guardarEnColaOffline();
+            } else {
+                setErrorEntrega(err.response?.data?.error || err.message || 'No se pudo registrar la entrega.');
+            }
         } finally {
             setGuardandoEntrega(false);
         }
@@ -269,10 +608,27 @@ export default function MiRutaReparto() {
                         🚚 Hoja de Ruta y Mapa de Reparto
                     </h1>
                     <p className="muted text-sm" style={{ marginTop: 4 }}>
-                        Mapa interactivo de pedidos activos, asignación por repartidor, Google Maps, WhatsApp y comprobante
+                        Conectado con Depósito, Remitos, Cuenta Corriente, Mercado Pago y OpenStreetMap
                     </p>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {pendientesSalidaRuta.length > 0 && (
+                        <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={iniciandoRuta}
+                            onClick={handleSalirConRuta}
+                            style={{
+                                background: '#EA580C',
+                                color: '#FFFFFF',
+                                border: 'none',
+                                fontWeight: 800
+                            }}
+                            title="Pasar pedidos visibles de Pendiente / En Preparación a En Camino"
+                        >
+                            {iniciandoRuta ? '⏳ Iniciando...' : `🚚 Salir con ruta (${pendientesSalidaRuta.length})`}
+                        </button>
+                    )}
                     <button
                         type="button"
                         className={`btn btn-sm ${mostrarMapa ? 'btn-primary' : 'btn-secondary'}`}
@@ -281,6 +637,16 @@ export default function MiRutaReparto() {
                     >
                         {mostrarMapa ? '🗺️ Ocultar Mapa' : '🗺️ Ver Mapa de Pedidos'}
                     </button>
+                    {filtrados.length > 0 && (
+                        <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => setHojaDeRutaOpen(true)}
+                            style={{ fontWeight: 700, borderColor: 'var(--color-primary)', color: 'var(--color-primary-dark)' }}
+                        >
+                            📋 Hoja de Ruta / Picking A4 ({filtrados.length})
+                        </button>
+                    )}
                     {googleMapsMultiStopUrl && (
                         <a
                             href={googleMapsMultiStopUrl}
@@ -298,9 +664,68 @@ export default function MiRutaReparto() {
                             🧭 Abrir ruta en Google Maps ({Math.min(10, (tab === 'ruta' ? filtrados : enRutaLista).length)})
                         </a>
                     )}
+                    {tienePermiso('/deposito-kanban') && (
+                        <Link to="/deposito-kanban" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 600 }}>
+                            📦 Ir a Depósito
+                        </Link>
+                    )}
+                    {tienePermiso('/remitos') && (
+                        <Link to="/remitos" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 600 }}>
+                            📄 Ver Remitos
+                        </Link>
+                    )}
+                    {pendientesOffline.length > 0 && (
+                        <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={sincronizandoOffline}
+                            onClick={sincronizarColaOffline}
+                            style={{ background: '#1E3A8A', color: '#FFFFFF', border: 'none', fontWeight: 700 }}
+                        >
+                            {sincronizandoOffline ? '⏳ Sincronizando...' : `📡 Sincronizar offline (${pendientesOffline.length})`}
+                        </button>
+                    )}
                     <button type="button" className="btn btn-secondary btn-sm" onClick={cargar}>
                         🔄 Actualizar
                     </button>
+                </div>
+            </div>
+
+            {avisoRuta && (
+                <div style={{
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    background: '#EFF6FF',
+                    border: '1px solid #BFDBFE',
+                    color: '#1E3A8A',
+                    fontSize: 13,
+                    fontWeight: 700
+                }}>
+                    {avisoRuta}
+                </div>
+            )}
+
+            {/* BARRA DE KPIs DE LA RUTA SELECCIONADA */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
+                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #1A382B' }}>
+                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Paradas en Ruta</div>
+                    <div style={{ fontSize: 22, fontWeight: 900, color: '#1A382B', marginTop: 2 }}>{kpisRuta.paradas}</div>
+                    <div className="text-xs muted">{kpisRuta.totalBultos} bultos · {kpisRuta.totalKg} kg</div>
+                </div>
+                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #F59E0B' }}>
+                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>A Cobrar en Ruta</div>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 900, color: '#B45309', marginTop: 2 }}>{fmtMoney(kpisRuta.aCobrarMonto)}</div>
+                    <div className="text-xs muted">{kpisRuta.aCobrarCount} pedido{kpisRuta.aCobrarCount === 1 ? '' : 's'} pendiente{kpisRuta.aCobrarCount === 1 ? '' : 's'} de cobro</div>
+                </div>
+                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #10B981' }}>
+                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Ya Pagados</div>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 900, color: '#047857', marginTop: 2 }}>{fmtMoney(kpisRuta.pagadosMonto)}</div>
+                    <div className="text-xs muted">{kpisRuta.pagadosCount} pedido{kpisRuta.pagadosCount === 1 ? '' : 's'} validado{kpisRuta.pagadosCount === 1 ? '' : 's'}</div>
+                </div>
+                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #2563EB' }}>
+                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Entregados Hoy</div>
+                    <div style={{ fontSize: 22, fontWeight: 900, color: '#1D4ED8', marginTop: 2 }}>{kpisRuta.entregadosHoyCount}</div>
+                    <div className="text-xs muted mono">{fmtMoney(kpisRuta.entregadosHoyMonto)} entregados</div>
                 </div>
             </div>
 
@@ -369,20 +794,34 @@ export default function MiRutaReparto() {
                         </div>
                     </div>
 
-                    <input
-                        type="text"
-                        placeholder="🔍 Buscar por cliente, dirección, repartidor o N° remito..."
-                        value={busqueda}
-                        onChange={(e) => setBusqueda(e.target.value)}
-                        style={{
-                            width: '100%',
-                            padding: '10px 14px',
-                            fontSize: 14,
-                            borderRadius: 8,
-                            border: '1.5px solid var(--color-border-strong)',
-                            background: '#FFFFFF'
-                        }}
-                    />
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <input
+                            type="text"
+                            placeholder="🔍 Buscar por cliente, dirección, localidad, repartidor o N° remito..."
+                            value={busqueda}
+                            onChange={(e) => setBusqueda(e.target.value)}
+                            style={{
+                                flex: 1,
+                                minWidth: 220,
+                                padding: '10px 14px',
+                                fontSize: 14,
+                                borderRadius: 8,
+                                border: '1.5px solid var(--color-border-strong)',
+                                background: '#FFFFFF'
+                            }}
+                        />
+                        {tab === 'ruta' && (
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${ordenarPorCercania ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setOrdenarPorCercania((v) => !v)}
+                                style={{ fontWeight: 700, padding: '10px 12px', whiteSpace: 'nowrap' }}
+                                title="Ordenar paradas desde Depósito Mix Point (vecino más cercano)"
+                            >
+                                🧭 {ordenarPorCercania ? 'Orden por cercanía: ON' : 'Ordenar por cercanía'}
+                            </button>
+                        )}
+                    </div>
                 </div>
             </div>
 
@@ -394,6 +833,7 @@ export default function MiRutaReparto() {
                     selectedDriverFilter={mapDriverFilterValue}
                     onSelectDriverFilter={handleMapFilterChange}
                     onOrdersChange={handleMapOrdersChange}
+                    onVerRemito={(r) => abrirDetalleRemito(r, 'remito')}
                     height={480}
                 />
             )}
@@ -421,9 +861,11 @@ export default function MiRutaReparto() {
                         const estInfo = ESTADOS_BADGE[r.estado] || ESTADOS_BADGE.pendiente;
                         const estaPagado = Boolean(r.pago_validado || r.estado_pago === 'pagado');
                         const direccionMostrar = r.direccion_entrega || r.cliente_direccion || 'Sin dirección cargada';
-                        const tieneFoto = Boolean(r.datos_despacho?.entrega?.foto_entrega);
+                        const tieneFoto = Boolean(r.tiene_foto_entrega || r.datos_despacho?.entrega?.foto_entrega);
                         const fragil = esPedidoFragil(r);
                         const driverColor = getDriverColor(r.repartidor_asignado_id, usuariosEquipo);
+                        const telLlamar = String(r.cliente_telefono || '').replace(/[^\d+]/g, '');
+                        const sinCoordsPedido = r.lat == null || r.lng == null || !Number.isFinite(Number(r.lat)) || !Number.isFinite(Number(r.lng));
 
                         return (
                             <div
@@ -443,10 +885,42 @@ export default function MiRutaReparto() {
                                 {/* CABECERA TARJETA */}
                                 <div className="stack gap-xs">
                                     <div className="spread" style={{ alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                            {r._paradaNum != null && (
+                                                <span
+                                                    title="Orden sugerido desde Depósito Mix Point"
+                                                    style={{
+                                                        fontSize: 11,
+                                                        fontWeight: 900,
+                                                        padding: '2px 7px',
+                                                        borderRadius: 999,
+                                                        background: '#1A382B',
+                                                        color: '#FFFFFF'
+                                                    }}
+                                                >
+                                                    #{r._paradaNum}
+                                                </span>
+                                            )}
                                             <span className="mono" style={{ fontSize: 16, fontWeight: 900, color: 'var(--color-primary-dark)' }}>
                                                 {r.numero}
                                             </span>
+                                            {r._kmDesdeDeposito != null && (
+                                                <span
+                                                    className="mono"
+                                                    title="Distancia en línea recta desde Depósito Mix Point"
+                                                    style={{
+                                                        fontSize: 10.5,
+                                                        fontWeight: 700,
+                                                        padding: '2px 6px',
+                                                        borderRadius: 6,
+                                                        background: '#EFF6FF',
+                                                        color: '#1D4ED8',
+                                                        border: '1px solid #BFDBFE'
+                                                    }}
+                                                >
+                                                    ~{r._kmDesdeDeposito} km
+                                                </span>
+                                            )}
                                             <span className="mono text-xs muted">{formatearFecha(r.fecha)}</span>
                                         </div>
                                         <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
@@ -493,14 +967,123 @@ export default function MiRutaReparto() {
                                     </div>
 
                                     <div style={{ fontSize: 13, color: 'var(--color-text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                                        <div>
-                                            📍 <strong>{direccionMostrar}</strong>{r.cliente_localidad ? ` · ${r.cliente_localidad}` : ''}
-                                        </div>
+                                        {editandoDirId === r.id ? (
+                                            <form
+                                                onSubmit={(e) => handleGuardarDireccionCard(e, r)}
+                                                style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 4 }}
+                                            >
+                                                <input
+                                                    type="text"
+                                                    value={dirEditTexto}
+                                                    onChange={(e) => setDirEditTexto(e.target.value)}
+                                                    placeholder="Calle Altura, Localidad"
+                                                    style={{
+                                                        flex: 1,
+                                                        minWidth: 165,
+                                                        padding: '6px 8px',
+                                                        fontSize: 12.5,
+                                                        borderRadius: 6,
+                                                        border: '1.5px solid #93C5FD',
+                                                        background: '#FFFFFF',
+                                                        color: '#0F172A'
+                                                    }}
+                                                />
+                                                <button
+                                                    type="submit"
+                                                    className="btn btn-primary btn-xs"
+                                                    disabled={guardandoDirId === r.id || !dirEditTexto.trim()}
+                                                    style={{ fontWeight: 700, padding: '6px 10px' }}
+                                                >
+                                                    {guardandoDirId === r.id ? '⏳...' : '🔍 Ubicar'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-secondary btn-xs"
+                                                    onClick={() => setEditandoDirId(null)}
+                                                    style={{ padding: '6px 8px' }}
+                                                >
+                                                    ✕
+                                                </button>
+                                            </form>
+                                        ) : (
+                                            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                                                <div>
+                                                    📍 <strong>{direccionMostrar}</strong>{r.cliente_localidad ? ` · ${r.cliente_localidad}` : ''}
+                                                    {sinCoordsPedido && !['entregado', 'facturado', 'cancelado', 'anulado'].includes(r.estado) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setEditandoDirId(r.id);
+                                                                setDirEditTexto(r.direccion_entrega || r.cliente_direccion || '');
+                                                            }}
+                                                            style={{
+                                                                marginLeft: 6,
+                                                                fontSize: 10.5,
+                                                                fontWeight: 800,
+                                                                padding: '1px 7px',
+                                                                borderRadius: 999,
+                                                                background: '#FEF3C7',
+                                                                color: '#92400E',
+                                                                border: '1px solid #FDE68A',
+                                                                cursor: 'pointer'
+                                                            }}
+                                                        >
+                                                            ⚠️ Sin ubicar · Corregir
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setEditandoDirId(r.id);
+                                                        setDirEditTexto(r.direccion_entrega || r.cliente_direccion || '');
+                                                    }}
+                                                    title="Editar dirección y volver a geocodificar"
+                                                    style={{
+                                                        flexShrink: 0,
+                                                        fontSize: 11,
+                                                        fontWeight: 700,
+                                                        padding: '2px 7px',
+                                                        borderRadius: 6,
+                                                        border: '1px solid #CBD5E1',
+                                                        background: '#F8FAFC',
+                                                        color: '#334155',
+                                                        cursor: 'pointer'
+                                                    }}
+                                                >
+                                                    ✏️
+                                                </button>
+                                            </div>
+                                        )}
                                         {r.cliente_telefono && (
                                             <div>📞 {r.cliente_telefono}</div>
                                         )}
-                                        {r.bultos && (
-                                            <div>📦 {r.bultos} bulto{Number(r.bultos) === 1 ? '' : 's'} {r.peso_kg ? `· ${r.peso_kg} kg` : ''}</div>
+                                        <div>
+                                            📦 {r.bultos || 1} bulto{Number(r.bultos || 1) === 1 ? '' : 's'}
+                                            {Number(r.peso_kg) > 0 ? ` · ${r.peso_kg} kg` : ''}
+                                            {r.items_cantidad > 0 ? ` · 🧾 ${r.items_cantidad} producto${r.items_cantidad === 1 ? '' : 's'}` : ''}
+                                        </div>
+                                        {Number(r.cliente_saldo_cuenta) !== 0 && (
+                                            <div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => abrirCtaCte(r)}
+                                                    style={{
+                                                        background: Number(r.cliente_saldo_cuenta) > 0 ? '#FEF2F2' : '#EFF6FF',
+                                                        color: Number(r.cliente_saldo_cuenta) > 0 ? '#B91C1C' : '#1D4ED8',
+                                                        border: `1px solid ${Number(r.cliente_saldo_cuenta) > 0 ? '#FECACA' : '#BFDBFE'}`,
+                                                        borderRadius: 6,
+                                                        padding: '2px 7px',
+                                                        fontSize: 11,
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                        marginTop: 2
+                                                    }}
+                                                    title="Abrir Cuenta Corriente del cliente"
+                                                >
+                                                    💰 Cta. Cte.: {Number(r.cliente_saldo_cuenta) > 0 ? `Debe ${fmtMoney(r.cliente_saldo_cuenta)}` : `A favor ${fmtMoney(Math.abs(Number(r.cliente_saldo_cuenta)))}`}
+                                                </button>
+                                            </div>
                                         )}
                                     </div>
 
@@ -570,14 +1153,24 @@ export default function MiRutaReparto() {
                                         📍 Maps
                                     </a>
 
-                                    <button
-                                        type="button"
-                                        className="btn btn-sm"
-                                        onClick={() => setMpTarget(r)}
-                                        style={{ justifyContent: 'center', background: '#009EE3', color: '#FFFFFF', fontWeight: 700, border: 'none', padding: '9px 10px' }}
-                                    >
-                                        💳 Ver Pago MP
-                                    </button>
+                                    {telLlamar.length >= 6 ? (
+                                        <a
+                                            href={`tel:${telLlamar}`}
+                                            className="btn btn-secondary btn-sm"
+                                            style={{ justifyContent: 'center', fontWeight: 700, padding: '9px 10px', textDecoration: 'none', background: '#F8FAFC', color: '#0F172A' }}
+                                        >
+                                            📞 Llamar
+                                        </a>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className="btn btn-sm"
+                                            onClick={() => setMpTarget(r)}
+                                            style={{ justifyContent: 'center', background: '#009EE3', color: '#FFFFFF', fontWeight: 700, border: 'none', padding: '9px 10px' }}
+                                        >
+                                            💳 Ver Pago MP
+                                        </button>
+                                    )}
 
                                     <a
                                         href={buildWaEtaUrl(r, 'saliendo')}
@@ -598,25 +1191,138 @@ export default function MiRutaReparto() {
                                     >
                                         💬 Llegando
                                     </a>
+
+                                    {telLlamar.length >= 6 && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-sm"
+                                            onClick={() => setMpTarget(r)}
+                                            style={{
+                                                gridColumn: '1 / -1',
+                                                justifyContent: 'center',
+                                                background: '#009EE3',
+                                                color: '#FFFFFF',
+                                                fontWeight: 700,
+                                                border: 'none',
+                                                padding: '9px 10px'
+                                            }}
+                                        >
+                                            💳 Ver Pago MP
+                                        </button>
+                                    )}
+                                </div>
+
+                                {/* ACCIONES INTEGRADAS CON REMITOS, ETIQUETAS, CTA. CTE. Y DESPACHO */}
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary btn-xs"
+                                        disabled={cargandoDetalleId === r.id}
+                                        onClick={() => abrirDetalleRemito(r, 'remito')}
+                                        style={{ flex: 1, justifyContent: 'center', fontWeight: 700, padding: '6px 8px' }}
+                                        title="Ver, imprimir o compartir Remito completo"
+                                    >
+                                        📄 Remito
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary btn-xs"
+                                        disabled={cargandoDetalleId === r.id}
+                                        onClick={() => abrirDetalleRemito(r, 'etiquetas')}
+                                        style={{ flex: 1, justifyContent: 'center', fontWeight: 700, padding: '6px 8px' }}
+                                        title="Imprimir etiquetas de bultos"
+                                    >
+                                        🏷️ Etiquetas
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary btn-xs"
+                                        onClick={() => abrirCtaCte(r)}
+                                        style={{ flex: 1, justifyContent: 'center', fontWeight: 700, padding: '6px 8px' }}
+                                        title="Ver Cuenta Corriente y registrar cobro"
+                                    >
+                                        💰 Cta. Cte.
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary btn-xs"
+                                        disabled={cargandoDetalleId === r.id}
+                                        onClick={() => handleCopiarTracking(r)}
+                                        style={{ flex: 1, justifyContent: 'center', fontWeight: 700, padding: '6px 8px' }}
+                                        title="Copiar link público de seguimiento para el cliente"
+                                    >
+                                        {trackingCopiadoId === r.id ? '✓ Copiado' : '🔗 Tracking'}
+                                    </button>
+                                    {['pendiente', 'en_preparacion', 'esperando_pago'].includes(r.estado) && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-xs"
+                                            disabled={cambiandoEstadoId === r.id}
+                                            onClick={() => handleMarcarEnCamino(r)}
+                                            style={{
+                                                flex: 1,
+                                                justifyContent: 'center',
+                                                fontWeight: 700,
+                                                padding: '6px 8px',
+                                                background: '#FFEDD5',
+                                                color: '#C2410C',
+                                                border: '1px solid #FDBA74'
+                                            }}
+                                            title="Pasar pedido a estado En Camino"
+                                        >
+                                            {cambiandoEstadoId === r.id ? '...' : '🚚 En Camino'}
+                                        </button>
+                                    )}
                                 </div>
 
                                 {!['entregado', 'facturado', 'cancelado', 'anulado'].includes(r.estado) ? (
-                                    <button
-                                        type="button"
-                                        className="btn btn-primary"
-                                        onClick={() => abrirModalEntrega(r)}
-                                        style={{ width: '100%', padding: '11px', fontWeight: 800, fontSize: 14, background: '#059669', borderColor: '#059669' }}
-                                    >
-                                        📸 Confirmar Entrega (con foto opcional)
-                                    </button>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                        {pendientesOffline.some((p) => Number(p.remitoId) === Number(r.id)) && (
+                                            <div style={{
+                                                fontSize: 11.5,
+                                                fontWeight: 700,
+                                                textAlign: 'center',
+                                                padding: '5px 8px',
+                                                borderRadius: 6,
+                                                background: '#EFF6FF',
+                                                color: '#1E3A8A',
+                                                border: '1px solid #BFDBFE'
+                                            }}>
+                                                📡 Entrega guardada offline (pendiente de envío)
+                                            </div>
+                                        )}
+                                        <button
+                                            type="button"
+                                            className="btn btn-primary"
+                                            onClick={() => abrirModalEntrega(r)}
+                                            style={{ width: '100%', padding: '11px', fontWeight: 800, fontSize: 14, background: '#059669', borderColor: '#059669' }}
+                                        >
+                                            📸 Confirmar Entrega (con foto opcional)
+                                        </button>
+                                    </div>
                                 ) : tieneFoto && (
                                     <button
                                         type="button"
                                         className="btn btn-secondary btn-sm"
-                                        onClick={() => setFotoVerRemito(r)}
+                                        disabled={cargandoDetalleId === r.id}
+                                        onClick={async () => {
+                                            if (r.datos_despacho?.entrega?.foto_entrega) {
+                                                setFotoVerRemito(r);
+                                                return;
+                                            }
+                                            setCargandoDetalleId(r.id);
+                                            try {
+                                                const { data } = await client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
+                                                setFotoVerRemito(data);
+                                            } catch (err) {
+                                                alert(err.response?.data?.error || 'No se pudo cargar la foto de entrega.');
+                                            } finally {
+                                                setCargandoDetalleId(null);
+                                            }
+                                        }}
                                         style={{ width: '100%', fontWeight: 700 }}
                                     >
-                                        🖼️ Ver foto / comprobante de entrega
+                                        {cargandoDetalleId === r.id ? 'Cargando foto...' : '🖼️ Ver foto / comprobante de entrega'}
                                     </button>
                                 )}
                             </div>
@@ -696,6 +1402,50 @@ export default function MiRutaReparto() {
                             )}
                         </div>
 
+                        {/* COBRANZA INTEGRADA CON CUENTA CORRIENTE */}
+                        <div style={{ padding: '10px 12px', background: '#F8FAFC', borderRadius: 8, border: '1px solid #E2E8F0' }}>
+                            {(entregaTarget.pago_validado || entregaTarget.estado_pago === 'pagado') ? (
+                                <div style={{ fontSize: 12, fontWeight: 700, color: '#047857', marginBottom: registrarCobro ? 8 : 0 }}>
+                                    ✓ Este pedido ya figura pagado ({fmtMoney(entregaTarget.total)}).
+                                </div>
+                            ) : null}
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700, cursor: 'pointer', margin: 0 }}>
+                                <input
+                                    type="checkbox"
+                                    checked={registrarCobro}
+                                    onChange={(e) => setRegistrarCobro(e.target.checked)}
+                                />
+                                <span>💵 Registrar cobro en el momento (Cuenta Corriente)</span>
+                            </label>
+
+                            {registrarCobro && (
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10 }}>
+                                    <div className="field" style={{ margin: 0 }}>
+                                        <label style={{ fontSize: 11.5 }}>Medio de pago</label>
+                                        <select
+                                            value={medioPagoCobro}
+                                            onChange={(e) => setMedioPagoCobro(e.target.value)}
+                                        >
+                                            <option value="efectivo">Efectivo</option>
+                                            <option value="transferencia">Transferencia</option>
+                                            <option value="mercadopago">Mercado Pago</option>
+                                            <option value="cheque">Cheque</option>
+                                        </select>
+                                    </div>
+                                    <div className="field" style={{ margin: 0 }}>
+                                        <label style={{ fontSize: 11.5 }}>Monto cobrado ($)</label>
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={montoCobro}
+                                            onChange={(e) => setMontoCobro(e.target.value)}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
                         <div className="row gap-sm" style={{ justifyContent: 'flex-end' }}>
                             <button type="button" className="btn btn-secondary" onClick={() => setEntregaTarget(null)}>
                                 Cancelar
@@ -736,6 +1486,45 @@ export default function MiRutaReparto() {
                         )}
                     </div>
                 </Modal>
+            )}
+
+            {/* MODAL REMITO IMPRIMIBLE */}
+            {remitoImprimir && (
+                <RemitoImprimible
+                    remito={remitoImprimir}
+                    onClose={() => setRemitoImprimir(null)}
+                    onAbrirEtiquetas={(r) => {
+                        setRemitoImprimir(null);
+                        setEtiquetaTarget(r);
+                    }}
+                />
+            )}
+
+            {/* MODAL ETIQUETAS DE DESPACHO */}
+            {etiquetaTarget && (
+                <EtiquetaDespachoModal
+                    remito={etiquetaTarget}
+                    onClose={() => setEtiquetaTarget(null)}
+                    onUpdated={() => cargar()}
+                />
+            )}
+
+            {/* MODAL HOJA DE RUTA Y PICKING A4 */}
+            {hojaDeRutaOpen && (
+                <HojaDeRutaModal
+                    remitoIds={filtrados.map((r) => r.id)}
+                    onClose={() => setHojaDeRutaOpen(false)}
+                />
+            )}
+
+            {/* MODAL CUENTA CORRIENTE DEL CLIENTE */}
+            {ctaCteCliente && (
+                <CuentaCorrienteModal
+                    entidadTipo="cliente"
+                    entidad={ctaCteCliente}
+                    onClose={() => setCtaCteCliente(null)}
+                    onActualizar={() => cargar()}
+                />
             )}
         </div>
     );

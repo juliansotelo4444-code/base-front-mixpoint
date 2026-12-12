@@ -1,12 +1,15 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { IconReporte, IconCheck, IconCopy, IconReloj } from '../components/Icons';
 
 export default function ReportesDiarios() {
+    const { usuario } = useAuth();
     const [fechaSeleccionada, setFechaSeleccionada] = useState('');
     const [reportePreview, setReportePreview] = useState(null);
     const [cargando, setCargando] = useState(false);
     const [enviando, setEnviando] = useState(false);
+    const [descargandoBackup, setDescargandoBackup] = useState(false);
     const [copiado, setCopiado] = useState(false);
     const [feedback, setFeedback] = useState(null);
 
@@ -110,6 +113,37 @@ export default function ReportesDiarios() {
         setTimeout(() => setCopiado(false), 3000);
     }
 
+    async function handleDescargarBackupExcel() {
+        setDescargandoBackup(true);
+        setFeedback(null);
+        try {
+            const mes = fechaSeleccionada ? fechaSeleccionada.slice(0, 7) : '';
+            const res = await api.client.get('/reportes/backup-excel', {
+                params: mes ? { mes } : undefined,
+                responseType: 'blob'
+            });
+            const blob = new Blob([res.data], {
+                type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `MixPoint_Backup_${new Date().toISOString().slice(0, 10)}.xlsx`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.URL.revokeObjectURL(url);
+            setFeedback({ tipo: 'exito', texto: 'Backup completo en Excel descargado correctamente.' });
+        } catch (err) {
+            setFeedback({
+                tipo: 'error',
+                texto: err.response?.data?.error || err.message || 'No se pudo generar el backup Excel.'
+            });
+        } finally {
+            setDescargandoBackup(false);
+        }
+    }
+
     const fmtDinero = n => `$ ${Number(n || 0).toLocaleString('es-AR')}`;
 
     return (
@@ -121,7 +155,18 @@ export default function ReportesDiarios() {
                         Envío matutino automatizado a dispositivos móviles con el balance de ventas, cobranzas y estado de stock.
                     </p>
                 </div>
-                <div className="row gap-sm">
+                <div className="row gap-sm" style={{ flexWrap: 'wrap' }}>
+                    {usuario?.rol === 'admin' && (
+                        <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={handleDescargarBackupExcel}
+                            disabled={descargandoBackup}
+                            style={{ borderColor: '#059669', color: '#047857', fontWeight: 700 }}
+                        >
+                            {descargandoBackup ? '⏳ Generando Excel...' : '📥 Descargar Backup Excel'}
+                        </button>
+                    )}
                     <button
                         className="btn btn-secondary"
                         onClick={copiarTextoWhatsApp}

@@ -119,65 +119,199 @@ export async function geocodeAddress(address, city = '') {
 }
 
 /**
- * Ordena paradas por vecino más cercano a partir del Depósito Mix Point cuando tienen lat/lng,
- * y arma un enlace de ruta multi-parada en Google Maps.
+ * Distancia aproximada en kilómetros entre dos coordenadas (Haversine).
  */
-export function buildGoogleMapsRouteUrl(remitos = []) {
-    if (!Array.isArray(remitos) || remitos.length === 0) return null;
+export function haversineKm(lat1, lng1, lat2, lng2) {
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const R = 6371;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
-    const conDestino = remitos
-        .map((r) => {
-            const hasCoords = r.lat !== null && r.lat !== undefined && r.lng !== null && r.lng !== undefined
-                && Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng));
-            const dir = (r.direccion_entrega || r.cliente_direccion || r.cliente_direccion_base || '').trim();
-            const loc = (r.cliente_localidad || '').trim();
-            const pointStr = hasCoords
-                ? `${Number(r.lat).toFixed(6)},${Number(r.lng).toFixed(6)}`
-                : [dir, loc, 'Buenos Aires', 'Argentina'].filter(Boolean).join(', ');
-
-            if (!hasCoords && !dir && !loc) return null;
-            return {
-                id: r.id,
-                hasCoords,
-                lat: hasCoords ? Number(r.lat) : null,
-                lng: hasCoords ? Number(r.lng) : null,
-                pointStr
-            };
+function normalizarNombreLocalidad(raw) {
+    const clean = String(raw || '').replace(/\s+/g, ' ').replace(/^[.\-\s]+|[.\-\s]+$/g, '').trim();
+    if (!clean) return '';
+    if (/^(caba|c\.a\.b\.a\.?|capital federal|ciudad aut[oó]noma de buenos aires|autonomous city of buenos aires)$/i.test(clean)) {
+        return 'CABA';
+    }
+    const connectors = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y']);
+    const isAllUpperOrLower = clean === clean.toUpperCase() || clean === clean.toLowerCase();
+    if (!isAllUpperOrLower) return clean;
+    return clean
+        .toLowerCase()
+        .split(' ')
+        .map((word, idx) => {
+            if (!word) return '';
+            if (idx > 0 && connectors.has(word)) return word;
+            return word.charAt(0).toUpperCase() + word.slice(1);
         })
-        .filter(Boolean);
+        .join(' ');
+}
 
-    if (conDestino.length === 0) return null;
+/**
+ * Obtiene la localidad/zona de un pedido priorizando la localidad explícita
+ * y, si falta, extrayéndola de los segmentos separados por coma de la dirección.
+ */
+export function extraerLocalidadDeDireccion(direccion = '', localidadExplicita = '') {
+    const explicita = normalizarNombreLocalidad(localidadExplicita);
+    if (explicita) return explicita;
 
-    // Ordenamiento greedy por cercanía desde Depósito Mix Point para los puntos geocodificados
-    const geocodificados = conDestino.filter((p) => p.hasCoords);
-    const sinCoords = conDestino.filter((p) => !p.hasCoords);
+    const dir = String(direccion || '').trim();
+    if (!dir) return '';
+
+    const segmentos = dir.split(',').map((s) => s.trim()).filter(Boolean);
+    const noiseSet = new Set([
+        'argentina',
+        'república argentina',
+        'republica argentina',
+        'buenos aires',
+        'provincia de buenos aires',
+        'pcia de buenos aires',
+        'pcia. de buenos aires',
+        'bs as',
+        'bs. as.',
+        'gba',
+        'gran buenos aires',
+        'amba',
+        'zona oeste',
+        'zona sur',
+        'zona norte'
+    ]);
+    const localidadConNumeros = /^(9 de julio|11 de septiembre|3 de febrero|25 de mayo|20 de junio|12 de octubre|1 de mayo)$/i;
+
+    for (let i = segmentos.length - 1; i >= 0; i--) {
+        const seg = segmentos[i].replace(/\s+/g, ' ').trim();
+        if (!seg) continue;
+        const lower = seg.toLowerCase();
+        if (noiseSet.has(lower)) continue;
+        if (/^[a-z]?\d{4}[a-z]{0,3}$/i.test(seg)) continue; // Código postal
+        if (/^\d/.test(seg) && !localidadConNumeros.test(lower)) continue;
+        if (/\d/.test(seg) && !localidadConNumeros.test(lower)) continue;
+        if (/\b(piso|dpto|dto|depto|torre|casa|lote|mz|manzana|entre|entr|erntre|esq|esquina|timbre|pb|p\.b\.|local|oficina|of\.|calle|av|av\.|avenida)\b/i.test(lower)) {
+            continue;
+        }
+        if (seg.length < 3 || seg.length > 45) continue;
+
+        const norm = normalizarNombreLocalidad(seg);
+        if (norm) return norm;
+    }
+
+    return '';
+}
+
+/**
+ * Separa levemente marcadores que comparten exactamente las mismas coordenadas
+ * (por ejemplo, centroides de localidad) en un círculo pequeño para que todos sean clicables,
+ * manteniendo intactos `lat` y `lng` originales.
+ */
+export function aplicarJitterCoordenadasDuplicadas(pedidos = []) {
+    if (!Array.isArray(pedidos) || pedidos.length === 0) return [];
+
+    const grupos = new Map();
+    const metas = pedidos.map((p) => {
+        const lat = p?.lat != null ? Number(p.lat) : NaN;
+        const lng = p?.lng != null ? Number(p.lng) : NaN;
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+            return { key: null, lat: null, lng: null };
+        }
+        const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+        if (!grupos.has(key)) grupos.set(key, []);
+        const idx = grupos.get(key).length;
+        grupos.get(key).push(p);
+        return { key, lat, lng, idx };
+    });
+
+    const radius = 0.00028;
+    return pedidos.map((p, i) => {
+        const meta = metas[i];
+        if (!meta.key) return p;
+        const group = grupos.get(meta.key);
+        if (!group || group.length <= 1) {
+            return { ...p, _displayLat: meta.lat, _displayLng: meta.lng };
+        }
+        const angle = (2 * Math.PI * meta.idx) / group.length;
+        return {
+            ...p,
+            _displayLat: meta.lat + radius * Math.cos(angle),
+            _displayLng: meta.lng + radius * Math.sin(angle)
+        };
+    });
+}
+
+/**
+ * Ordena pedidos con coordenadas por vecino más cercano partiendo del Depósito Mix Point
+ * y calcula la distancia total estimada en kilómetros.
+ */
+export function ordenarParadasDesdeDeposito(remitos = []) {
+    const geocodificados = (Array.isArray(remitos) ? remitos : [])
+        .filter((r) => r.lat !== null && r.lat !== undefined && r.lng !== null && r.lng !== undefined
+            && Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng)))
+        .map((r) => ({ ...r, lat: Number(r.lat), lng: Number(r.lng) }));
+
     const ordenados = [];
     let curLat = DEPOSITO_MIXPOINT.lat;
     let curLng = DEPOSITO_MIXPOINT.lng;
+    let distanciaKm = 0;
     const restantes = [...geocodificados];
 
     while (restantes.length > 0) {
         let bestIdx = 0;
         let bestDist = Infinity;
         for (let i = 0; i < restantes.length; i++) {
-            const dLat = restantes[i].lat - curLat;
-            const dLng = restantes[i].lng - curLng;
-            const d = dLat * dLat + dLng * dLng;
+            const d = haversineKm(curLat, curLng, restantes[i].lat, restantes[i].lng);
             if (d < bestDist) {
                 bestDist = d;
                 bestIdx = i;
             }
         }
         const [next] = restantes.splice(bestIdx, 1);
+        distanciaKm += bestDist;
         ordenados.push(next);
         curLat = next.lat;
         curLng = next.lng;
     }
 
-    const paradas = [...ordenados, ...sinCoords].slice(0, 10); // Google Maps soporta hasta 1 destino + 9 waypoints
+    return {
+        ordenados,
+        distanciaKm: Math.round(distanciaKm * 10) / 10
+    };
+}
+
+/**
+ * Ordena paradas por vecino más cercano a partir del Depósito Mix Point cuando tienen lat/lng,
+ * y arma un enlace de ruta multi-parada en Google Maps.
+ */
+export function buildGoogleMapsRouteUrl(remitos = []) {
+    if (!Array.isArray(remitos) || remitos.length === 0) return null;
+
+    const { ordenados: conCoordsOrdenados } = ordenarParadasDesdeDeposito(remitos);
+    const conCoordsIds = new Set(conCoordsOrdenados.map((r) => r.id));
+
+    const sinCoords = remitos
+        .filter((r) => !conCoordsIds.has(r.id))
+        .map((r) => {
+            const dir = (r.direccion_entrega || r.cliente_direccion || r.cliente_direccion_base || '').trim();
+            const loc = (r.cliente_localidad || '').trim();
+            if (!dir && !loc) return null;
+            return [dir, loc, 'Buenos Aires', 'Argentina'].filter(Boolean).join(', ');
+        })
+        .filter(Boolean);
+
+    const paradas = [
+        ...conCoordsOrdenados.map((r) => `${r.lat.toFixed(6)},${r.lng.toFixed(6)}`),
+        ...sinCoords
+    ].slice(0, 10); // Google Maps soporta hasta 1 destino + 9 waypoints
+
+    if (paradas.length === 0) return null;
+
     const origin = `${DEPOSITO_MIXPOINT.lat},${DEPOSITO_MIXPOINT.lng}`;
-    const destination = paradas[paradas.length - 1].pointStr;
-    const waypoints = paradas.slice(0, -1).map((p) => p.pointStr);
+    const destination = paradas[paradas.length - 1];
+    const waypoints = paradas.slice(0, -1);
 
     const params = new URLSearchParams({
         api: '1',

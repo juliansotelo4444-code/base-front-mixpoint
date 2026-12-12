@@ -1,139 +1,319 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import api from '../services/api';
-import { useNavigate } from 'react-router-dom';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import { useAuth } from '../context/AuthContext';
-import {
-    IconBot, IconMicrofono, IconClose
-} from './Icons';
+import { IconBot, IconMicrofono, IconClose } from './Icons';
+
+const FUENTE_BADGES = {
+    web_dolar: { label: '🌐 DÓLAR EN VIVO', bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24' },
+    web_clima: { label: '🌦️ CLIMA LOGÍSTICA', bg: 'rgba(6, 182, 212, 0.2)', color: '#38bdf8' },
+    web_busqueda: { label: '🌐 BÚSQUEDA WEB', bg: 'rgba(59, 130, 246, 0.2)', color: '#60a5fa' },
+    mcp_estrategico: { label: '📊 PULSO ESTRATÉGICO', bg: 'rgba(147, 51, 234, 0.2)', color: '#c084fc' },
+    sentry_autonomo: { label: '🛡️ SENTRY 24/7', bg: 'rgba(239, 68, 68, 0.2)', color: '#f87171' },
+    red_local: { label: '⚡ RED DE EQUIPO', bg: 'rgba(16, 185, 129, 0.2)', color: '#34d399' },
+    mcp_db: { label: '🔒 REMITO MCP', bg: 'rgba(147, 51, 234, 0.2)', color: '#c084fc' },
+    mcp_stock_predictivo: { label: '📈 QUIEBRE STOCK', bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24' },
+    mcp_alertas: { label: '⚠️ AUDITORÍA ERP', bg: 'rgba(239, 68, 68, 0.2)', color: '#f87171' },
+    mcp_cuentas_corrientes: { label: '💳 CUENTAS A COBRAR', bg: 'rgba(236, 72, 153, 0.2)', color: '#f472b6' },
+    mcp_produccion: { label: '🏭 PRODUCCIÓN', bg: 'rgba(16, 185, 129, 0.2)', color: '#34d399' },
+    logistica_rutas: { label: '🚚 MI RUTA Y REPARTOS', bg: 'rgba(14, 165, 233, 0.2)', color: '#38bdf8' },
+    accion_logistica: { label: '✅ ACCIÓN LOGÍSTICA', bg: 'rgba(16, 185, 129, 0.2)', color: '#34d399' },
+    tracking_logistica: { label: '🔗 TRACKING PÚBLICO', bg: 'rgba(59, 130, 246, 0.2)', color: '#60a5fa' },
+    remitos_erp: { label: '📄 REMITOS ERP', bg: 'rgba(139, 92, 246, 0.2)', color: '#a78bfa' },
+    clientes_erp: { label: '👤 CLIENTES ERP', bg: 'rgba(236, 72, 153, 0.2)', color: '#f472b6' },
+    ecommerce_retencion: { label: '🛒 WEB & RETENCIÓN', bg: 'rgba(249, 115, 22, 0.2)', color: '#fb923c' },
+    conciliacion_mp: { label: '💳 MP & CONCILIACIÓN', bg: 'rgba(6, 182, 212, 0.2)', color: '#22d3ee' },
+    rentabilidad_compras: { label: '📈 RENTABILIDAD & COMPRAS', bg: 'rgba(16, 185, 129, 0.2)', color: '#34d399' },
+    proveedores_erp: { label: '🏭 PROVEEDORES', bg: 'rgba(168, 85, 247, 0.2)', color: '#c084fc' },
+    ventas_erp: { label: '💰 VENTAS ERP', bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24' },
+    finanzas_erp: { label: '💵 FINANZAS & CAJA', bg: 'rgba(16, 185, 129, 0.2)', color: '#34d399' },
+    deposito_erp: { label: '📦 DEPÓSITO KANBAN', bg: 'rgba(59, 130, 246, 0.2)', color: '#60a5fa' },
+    stock_erp: { label: '🌰 STOCK & PRECIOS', bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24' },
+    navegacion_erp: { label: '🧭 NAVEGACIÓN', bg: 'rgba(99, 102, 241, 0.2)', color: '#818cf8' },
+    memoria_extendida: { label: '🧠 MEMORIA ERP', bg: 'rgba(168, 85, 247, 0.2)', color: '#c084fc' },
+    charla_contextual: { label: '💬 CONVERSACIÓN ERP', bg: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24' }
+};
+
+const SUGERENCIAS_FALLBACK = [
+    '¿Cómo viene el día en Mix Point?',
+    '¿Cómo vienen los repartos hoy?',
+    '¿Qué productos tengo que comprar urgente?',
+    '¿Quiénes son los mayores deudores?',
+    'Dólar blue hoy y costo de insumos'
+];
+
+function crearSaludoInicial(usuario) {
+    const nombre = usuario?.nombre ? ` ${usuario.nombre.split(' ')[0]}` : '';
+    return {
+        remitente: 'jarvis',
+        fuente: 'charla_contextual',
+        texto: `¡Hola${nombre}! Soy J.A.R.V.I.S., conectado en vivo a todos los módulos de Mix Point (rutas, depósito, stock, clientes, web, Mercado Pago y finanzas).\nPodés escribirme o activar "🎙️ Charla fluida" para conversar manos libres.`
+    };
+}
+
+function seleccionarMejorVoz(voces) {
+    if (!voces || voces.length === 0) return null;
+    const vocesEs = voces.filter((v) => v.lang.startsWith('es') || v.lang === 'es-AR');
+    if (vocesEs.length === 0) return null;
+
+    const onlineNatural = vocesEs.find((v) =>
+        (v.name.includes('Natural') || v.name.includes('Online')) &&
+        (v.name.includes('Tomas') || v.name.includes('Gonzalo') || v.name.includes('Jorge') || v.name.includes('Alonso') || v.name.toLowerCase().includes('male'))
+    );
+    if (onlineNatural) return onlineNatural;
+
+    const anyNatural = vocesEs.find((v) => v.name.includes('Natural') || v.name.includes('Online'));
+    if (anyNatural) return anyNatural;
+
+    const googleEs = vocesEs.find((v) => v.name.includes('Google') || v.name.toLowerCase().includes('español'));
+    if (googleEs) return googleEs;
+
+    const maleEs = vocesEs.find((v) => /male|hombre|pablo|raul|carlos/i.test(v.name));
+    if (maleEs) return maleEs;
+
+    return vocesEs.find((v) => v.lang === 'es-AR') || vocesEs[0];
+}
 
 export default function JarvisWidget() {
     const { usuario } = useAuth();
+    const navigate = useNavigate();
+    const location = useLocation();
+
     const [abierto, setAbierto] = useState(false);
-    const [mensajes, setMensajes] = useState([
-        {
-            remitente: 'jarvis',
-            texto: '¡Buen día, señor! Soy J.A.R.V.I.S., su asistente de inteligencia operacional en Mix Point. Conectado por Model Context Protocol (MCP) a la base de datos y a la red en vivo del equipo. Puedo generar remitos automáticos, predecir quiebres de inventario o contactar directamente a cualquier miembro del equipo conectado para averiguarle lo que necesite.'
-        }
-    ]);
+    const [mensajes, setMensajes] = useState(() => [crearSaludoInicial(usuario)]);
+    const [contextoSesion, setContextoSesion] = useState({});
+    const [sugerenciasCtx, setSugerenciasCtx] = useState(SUGERENCIAS_FALLBACK);
     const [inputTexto, setInputTexto] = useState('');
     const [escuchando, setEscuchando] = useState(false);
     const [hablando, setHablando] = useState(false);
     const [vozHabilitada, setVozHabilitada] = useState(true);
+    const [modoCharlaFluida, setModoCharlaFluida] = useState(false);
     const [cargando, setCargando] = useState(false);
-    const [audioFrecuencia, setAudioFrecuencia] = useState([14, 28, 20, 36, 24, 16]);
+    const [audioFrecuencia, setAudioFrecuencia] = useState([8, 16, 12, 20, 14, 8]);
     const [alertasBanner, setAlertasBanner] = useState(null);
     const [usuariosOnline, setUsuariosOnline] = useState([]);
     const [consultaPendienteParaMi, setConsultaPendienteParaMi] = useState(null);
     const [respuestaMiTexto, setRespuestaMiTexto] = useState('');
     const [pasosAbiertos, setPasosAbiertos] = useState({});
+    const [copiadoIdx, setCopiadoIdx] = useState(null);
+
+    // Estado del motor IA (Local ERP vs Gemini Live)
+    const [motorIa, setMotorIa] = useState('local');
+    const [configIa, setConfigIa] = useState({ gemini_configurado: false, origen: null, modelo: 'gemini-2.0-flash' });
+    const [mostrarConfigIa, setMostrarConfigIa] = useState(false);
+    const [apiKeyInput, setApiKeyInput] = useState('');
+    const [guardandoConfigIa, setGuardandoConfigIa] = useState(false);
+    const [msgConfigIa, setMsgConfigIa] = useState('');
 
     const recognitionRef = useRef(null);
     const scrollRef = useRef(null);
     const waveIntervalRef = useRef(null);
-    const navigate = useNavigate();
+    const speechTimeoutRef = useRef(null);
+
+    // Refs para evitar closures obsoletos en listeners de voz y sockets
+    const abiertoRef = useRef(abierto);
+    const vozHabilitadaRef = useRef(vozHabilitada);
+    const modoCharlaFluidaRef = useRef(modoCharlaFluida);
+    const cargandoRef = useRef(cargando);
+    const enviarMensajeRef = useRef(null);
+
+    useEffect(() => { abiertoRef.current = abierto; }, [abierto]);
+    useEffect(() => { vozHabilitadaRef.current = vozHabilitada; }, [vozHabilitada]);
+    useEffect(() => { modoCharlaFluidaRef.current = modoCharlaFluida; }, [modoCharlaFluida]);
+    useEffect(() => { cargandoRef.current = cargando; }, [cargando]);
 
     const togglePasos = (idx) => {
-        setPasosAbiertos(prev => ({ ...prev, [idx]: !prev[idx] }));
+        setPasosAbiertos((prev) => ({ ...prev, [idx]: !prev[idx] }));
     };
 
-    // Manejar eventos de Socket.io en tiempo real
-    const handleEventoSocket = (evento, payload) => {
-        if (evento === 'jarvis:usuarios_online') {
-            setUsuariosOnline(payload || []);
-        } else if (evento === 'jarvis:nueva_consulta_equipo') {
-            // Si la consulta es para mí o para mi rol o general
-            if (!payload.destinatario_id || payload.destinatario_id === usuario?.id || (payload.destinatario_nombre && payload.destinatario_nombre.toLowerCase() === usuario?.rol)) {
-                setConsultaPendienteParaMi(payload);
-                setAbierto(true); // Abrir widget para que responda
-                hablarTexto(`Consulta prioritaria de Jarvis: ${payload.consulta}`);
-            }
-        } else if (evento === 'jarvis:consulta_respondida') {
-            // Notificar en el chat que se obtuvo la respuesta de la persona
-            setMensajes(prev => [
-                ...prev,
-                {
-                    remitente: 'jarvis',
-                    texto: `⚡ [Respuesta en Red recibida de ${payload.destinatario_nombre}]: "${payload.respuesta}"`,
-                    fuente: 'red_local'
-                }
-            ]);
-            hablarTexto(`${payload.destinatario_nombre} ha respondido: ${payload.respuesta}`);
-            if (consultaPendienteParaMi && consultaPendienteParaMi.id === payload.id) {
-                setConsultaPendienteParaMi(null);
-            }
-        } else if (evento === 'jarvis:alerta_proactiva') {
-            const qCount = payload.quiebres_stock?.length || 0;
-            const cCount = payload.clientes_inactivos?.length || 0;
-            const aviso = `🛡️ [Alerta Sentry 24/7]: ${qCount > 0 ? `${qCount} producto(s) en quiebre crítico. ` : ''}${cCount > 0 ? `${cCount} cliente(s) inactivo(s) >20d.` : ''}`;
-            setAlertasBanner(aviso);
-            setMensajes(prev => [
-                ...prev,
-                {
-                    remitente: 'jarvis',
-                    texto: `${aviso}\nHe detectado anomalías operativas de forma proactiva en segundo plano.`,
-                    datos: payload,
-                    fuente: 'sentry_autonomo',
-                    accion_sugerida: qCount > 0 ? 'Ver Proveedores' : 'Ver Clientes'
-                }
-            ]);
+    const detenerVozYEscucha = useCallback(() => {
+        if (speechTimeoutRef.current) {
+            clearTimeout(speechTimeoutRef.current);
+            speechTimeoutRef.current = null;
         }
-    };
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+        }
+        setHablando(false);
+        try {
+            recognitionRef.current?.stop();
+        } catch {
+            // ignorar si ya estaba detenido
+        }
+        setEscuchando(false);
+    }, []);
 
-    const { conectado, socket } = useKanbanSocket(handleEventoSocket);
+    const hablarTexto = useCallback((textoCompleto, textoSintesis = null) => {
+        if (!vozHabilitadaRef.current || !('speechSynthesis' in window)) return;
+        try {
+            window.speechSynthesis.cancel();
+            if (speechTimeoutRef.current) {
+                clearTimeout(speechTimeoutRef.current);
+                speechTimeoutRef.current = null;
+            }
 
-    // Escuchar eventos específicos de Jarvis en el socket
+            let fraseVocal = textoSintesis;
+            if (!fraseVocal || !fraseVocal.trim()) {
+                const lineas = (textoCompleto || '').split('\n').filter((l) => l.trim().length > 0);
+                const primeraLinea = lineas[0] || '';
+                const matchOracion = primeraLinea.split(/(?<=[.!?])\s+/)[0];
+                fraseVocal = (matchOracion && matchOracion.length > 12) ? matchOracion : primeraLinea;
+            }
+
+            const textoLimpio = fraseVocal
+                .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}]/gu, '')
+                .replace(/[*#_~•–—|]/g, '')
+                .replace(/https?:\/\/\S+/g, '')
+                .replace(/\/seguimiento\/\S+/g, 'enlace de seguimiento en pantalla')
+                .replace(/\bmp-\d+\b/gi, (m) => `pedido ${m.replace(/[^0-9]/g, '')}`)
+                .replace(/\$\s*(\d[\d.,]*)/g, '$1 pesos')
+                .replace(/\bkg\b/gi, 'kilos')
+                .replace(/\bamba\b/gi, 'Gran Buenos Aires')
+                .replace(/\bmcp\b/gi, 'sistema')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+            if (!textoLimpio) return;
+
+            const utterance = new SpeechSynthesisUtterance(textoLimpio);
+            utterance.lang = 'es-AR';
+            utterance.rate = 0.98;
+            utterance.pitch = 0.94;
+
+            const mejorVoz = seleccionarMejorVoz(window.speechSynthesis.getVoices());
+            if (mejorVoz) utterance.voice = mejorVoz;
+
+            utterance.onstart = () => setHablando(true);
+            utterance.onend = () => {
+                setHablando(false);
+                // En modo charla fluida, reabrir el micrófono tras terminar de responder
+                if (modoCharlaFluidaRef.current && abiertoRef.current && recognitionRef.current && !cargandoRef.current) {
+                    speechTimeoutRef.current = setTimeout(() => {
+                        if (modoCharlaFluidaRef.current && abiertoRef.current && !cargandoRef.current) {
+                            try {
+                                recognitionRef.current.start();
+                            } catch {
+                                // ignorar si ya está escuchando
+                            }
+                        }
+                    }, 380);
+                }
+            };
+            utterance.onerror = () => setHablando(false);
+
+            window.speechSynthesis.speak(utterance);
+        } catch {
+            setHablando(false);
+        }
+    }, []);
+
+    // Conexión Socket.io unificada (sin listeners duplicados)
+    const { socket } = useKanbanSocket();
+
     useEffect(() => {
-        if (!socket) return;
-        socket.on('jarvis:usuarios_online', (data) => setUsuariosOnline(data || []));
-        socket.on('jarvis:nueva_consulta_equipo', (data) => {
+        if (!socket) return undefined;
+
+        const onUsuariosOnline = (data) => setUsuariosOnline(data || []);
+        const onNuevaConsulta = (data) => {
             if (!data.destinatario_id || data.destinatario_id === usuario?.id || (data.destinatario_nombre && data.destinatario_nombre.toLowerCase() === usuario?.rol)) {
                 setConsultaPendienteParaMi(data);
                 setAbierto(true);
                 hablarTexto(`Consulta de Jarvis: ${data.consulta}`);
             }
-        });
-        socket.on('jarvis:consulta_respondida', (data) => {
-            setMensajes(prev => [
+        };
+        const onConsultaRespondida = (data) => {
+            setMensajes((prev) => [
                 ...prev,
                 {
                     remitente: 'jarvis',
-                    texto: `⚡ [Respuesta en Red recibida de ${data.destinatario_nombre}]: "${data.respuesta}"`,
+                    texto: `⚡ Respuesta de **${data.destinatario_nombre}**: "${data.respuesta}"`,
                     fuente: 'red_local'
                 }
             ]);
             hablarTexto(`${data.destinatario_nombre} respondió: ${data.respuesta}`);
-            setConsultaPendienteParaMi(null);
-        });
-        socket.on('jarvis:alerta_proactiva', (data) => {
+            setConsultaPendienteParaMi((prev) => (prev && prev.id === data.id ? null : prev));
+        };
+        const onAlertaProactiva = (data) => {
             const qCount = data.quiebres_stock?.length || 0;
             const cCount = data.clientes_inactivos?.length || 0;
-            const aviso = `🛡️ [Alerta Sentry 24/7]: ${qCount > 0 ? `${qCount} quiebres de stock. ` : ''}${cCount > 0 ? `${cCount} clientes inactivos.` : ''}`;
+            const aviso = `🛡️ Alerta Sentry: ${qCount > 0 ? `${qCount} producto(s) críticos. ` : ''}${cCount > 0 ? `${cCount} cliente(s) inactivos >20d.` : ''}`;
             setAlertasBanner(aviso);
-        });
+            setMensajes((prev) => [
+                ...prev,
+                {
+                    remitente: 'jarvis',
+                    texto: `${aviso}\nDetecté estas alertas operativas en segundo plano.`,
+                    datos: data,
+                    fuente: 'sentry_autonomo',
+                    ruta_navegacion: qCount > 0 ? '/productos' : '/clientes',
+                    accion_sugerida: qCount > 0 ? 'Ver Productos' : 'Ver Clientes'
+                }
+            ]);
+        };
 
-        // Cargar lista inicial de online
+        socket.on('jarvis:usuarios_online', onUsuariosOnline);
+        socket.on('jarvis:nueva_consulta_equipo', onNuevaConsulta);
+        socket.on('jarvis:consulta_respondida', onConsultaRespondida);
+        socket.on('jarvis:alerta_proactiva', onAlertaProactiva);
+
         api.get('/jarvis/usuarios-conectados').then(({ data }) => {
             if (data?.online) setUsuariosOnline(data.online);
         }).catch(() => {});
-    }, [socket, usuario]);
 
-    // Cargar alertas automáticas periódicas del sistema mediante MCP
+        return () => {
+            socket.off('jarvis:usuarios_online', onUsuariosOnline);
+            socket.off('jarvis:nueva_consulta_equipo', onNuevaConsulta);
+            socket.off('jarvis:consulta_respondida', onConsultaRespondida);
+            socket.off('jarvis:alerta_proactiva', onAlertaProactiva);
+        };
+    }, [socket, usuario?.id, usuario?.rol, hablarTexto]);
+
+    // Cargar estado del motor IA al iniciar
+    useEffect(() => {
+        if (!usuario?.id) return;
+        api.get('/jarvis/config-ia').then(({ data }) => {
+            if (data?.ok) {
+                setConfigIa(data);
+                if (data.gemini_configurado) setMotorIa('gemini');
+            }
+        }).catch(() => {});
+    }, [usuario?.id]);
+
+    // Cargar sugerencias contextuales según la pantalla actual
+    useEffect(() => {
+        if (!usuario?.id) return;
+        api.get(`/jarvis/sugerencias?ruta=${encodeURIComponent(location.pathname)}`)
+            .then(({ data }) => {
+                if (Array.isArray(data?.sugerencias) && data.sugerencias.length > 0) {
+                    setSugerenciasCtx(data.sugerencias);
+                }
+            })
+            .catch(() => {
+                setSugerenciasCtx(SUGERENCIAS_FALLBACK);
+            });
+    }, [location.pathname, usuario?.id]);
+
+    // Alertas periódicas del ERP
     useEffect(() => {
         async function consultarAlertas() {
             try {
                 const { data } = await api.get('/jarvis/alertas-monitoreo');
-                if (data && data.stock_critico && data.stock_critico.length > 0) {
-                    setAlertasBanner(`${data.stock_critico.length} productos con stock crítico`);
+                if (data?.stock_critico?.length > 0) {
+                    setAlertasBanner(`${data.stock_critico.length} producto(s) con stock crítico`);
+                } else {
+                    setAlertasBanner(null);
                 }
-            } catch (e) {}
+            } catch {
+                // ignorar error de polling
+            }
         }
         consultarAlertas();
         const interval = setInterval(consultarAlertas, 60000);
         return () => clearInterval(interval);
     }, []);
 
-    // Ondas dinámicas
+    // Ondas dinámicas de audio
     useEffect(() => {
         if (hablando || escuchando) {
             waveIntervalRef.current = setInterval(() => {
@@ -155,28 +335,35 @@ export default function JarvisWidget() {
         };
     }, [hablando, escuchando]);
 
-    // Speech Recognition
+    // Inicializar SpeechRecognition una única vez
     useEffect(() => {
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (SpeechRecognition) {
-            const recognition = new SpeechRecognition();
-            recognition.continuous = false;
-            recognition.interimResults = false;
-            recognition.lang = 'es-AR';
+        if (!SpeechRecognition) return undefined;
 
-            recognition.onstart = () => setEscuchando(true);
-            recognition.onend = () => setEscuchando(false);
-            recognition.onerror = () => setEscuchando(false);
-            recognition.onresult = (event) => {
-                const transcript = event.results[0][0].transcript;
-                if (transcript && transcript.trim()) {
-                    setInputTexto(transcript);
-                    enviarMensaje(transcript);
-                }
-            };
+        const recognition = new SpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.lang = 'es-AR';
 
-            recognitionRef.current = recognition;
-        }
+        recognition.onstart = () => setEscuchando(true);
+        recognition.onend = () => setEscuchando(false);
+        recognition.onerror = () => setEscuchando(false);
+        recognition.onresult = (event) => {
+            const transcript = event.results?.[0]?.[0]?.transcript;
+            if (transcript && transcript.trim() && enviarMensajeRef.current) {
+                setInputTexto('');
+                enviarMensajeRef.current(transcript.trim());
+            }
+        };
+
+        recognitionRef.current = recognition;
+        return () => {
+            try {
+                recognition.stop();
+            } catch {
+                // ignorar
+            }
+        };
     }, []);
 
     // Auto-scroll
@@ -186,130 +373,134 @@ export default function JarvisWidget() {
         }
     }, [mensajes, cargando]);
 
-    // Helper para seleccionar la voz más humana y natural en español
-    function seleccionarMejorVoz(voces) {
-        if (!voces || voces.length === 0) return null;
-        const vocesEs = voces.filter(v => v.lang.startsWith('es') || v.lang === 'es-AR');
-        if (vocesEs.length === 0) return null;
-
-        // 1. Prioridad: Voces Neuronales/Naturales en español (Edge / Chrome)
-        const onlineNatural = vocesEs.find(v => 
-            (v.name.includes('Natural') || v.name.includes('Online')) && 
-            (v.name.includes('Tomas') || v.name.includes('Gonzalo') || v.name.includes('Jorge') || v.name.includes('Alonso') || v.name.toLowerCase().includes('male'))
-        );
-        if (onlineNatural) return onlineNatural;
-
-        const anyNatural = vocesEs.find(v => v.name.includes('Natural') || v.name.includes('Online'));
-        if (anyNatural) return anyNatural;
-
-        // 2. Voces Google en español
-        const googleEs = vocesEs.find(v => v.name.includes('Google') || v.name.toLowerCase().includes('español'));
-        if (googleEs) return googleEs;
-
-        // 3. Voces masculinas en español
-        const maleEs = vocesEs.find(v => v.name.toLowerCase().includes('male') || v.name.toLowerCase().includes('hombre') || v.name.toLowerCase().includes('pablo') || v.name.toLowerCase().includes('raul') || v.name.toLowerCase().includes('carlos'));
-        if (maleEs) return maleEs;
-
-        // 4. Voz argentina o primera en español
-        return vocesEs.find(v => v.lang === 'es-AR') || vocesEs[0];
-    }
-
-    // Text to Speech Humano, Elegante y Conciso (J.A.R.V.I.S.)
-    function hablarTexto(textoCompleto, textoSintesis = null) {
-        if (!vozHabilitada || !('speechSynthesis' in window)) return;
-        try {
-            window.speechSynthesis.cancel();
-
-            // Usar síntesis vocal directa o extraer la primera frase ejecutiva humana
-            let fraseVocal = textoSintesis;
-            if (!fraseVocal || !fraseVocal.trim()) {
-                const lineas = (textoCompleto || '').split('\n').filter(l => l.trim().length > 0);
-                const primeraLinea = lineas[0] || '';
-                const matchOracion = primeraLinea.split(/(?<=[.!?])\s+/)[0];
-                fraseVocal = (matchOracion && matchOracion.length > 15) ? matchOracion : primeraLinea;
-            }
-
-            // Limpieza acústica profunda: eliminar viñetas, códigos, símbolos que suenan robóticos
-            const textoLimpio = fraseVocal
-                .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}]/gu, '')
-                .replace(/[*#_~•–—|]/g, '')
-                .replace(/https?:\/\/\S+/g, '')
-                .replace(/\(.*?\)/g, '')
-                .replace(/\bmp-\d+\b/gi, (m) => `pedido ${m.replace(/[^0-9]/g, '')}`)
-                .replace(/\$\s*(\d+[.,]?\d*)/g, '$1 pesos')
-                .replace(/\bkg\b/gi, 'kilos')
-                .replace(/\bamba\b/gi, 'Gran Buenos Aires')
-                .replace(/\bmcp\b/gi, 'sistema')
-                .replace(/\bcot\b/gi, 'análisis')
-                .trim();
-
-            if (!textoLimpio) return;
-
-            const utterance = new SpeechSynthesisUtterance(textoLimpio);
-            utterance.lang = 'es-AR';
-            // Cadencia Jarvis: pausada, tranquila, formal (no acelerada ni robótica)
-            utterance.rate = 0.94;
-            utterance.pitch = 0.92;
-
-            const voces = window.speechSynthesis.getVoices();
-            const mejorVoz = seleccionarMejorVoz(voces);
-            if (mejorVoz) utterance.voice = mejorVoz;
-
-            utterance.onstart = () => setHablando(true);
-            utterance.onend = () => setHablando(false);
-            utterance.onerror = () => setHablando(false);
-
-            window.speechSynthesis.speak(utterance);
-        } catch (err) {
-            setHablando(false);
-        }
-    }
-
     function toggleEscucha() {
         if (!recognitionRef.current) {
             alert('El reconocimiento por voz no está disponible en este navegador. Podés escribir.');
             return;
         }
         if (escuchando) {
-            recognitionRef.current.stop();
+            setModoCharlaFluida(false);
+            detenerVozYEscucha();
         } else {
             if ('speechSynthesis' in window) window.speechSynthesis.cancel();
             setHablando(false);
-            recognitionRef.current.start();
+            try {
+                recognitionRef.current.start();
+            } catch {
+                // ignorar si ya inició
+            }
+        }
+    }
+
+    function toggleCharlaFluida() {
+        if (!recognitionRef.current) {
+            alert('Tu navegador no soporta reconocimiento por voz.');
+            return;
+        }
+        const proximo = !modoCharlaFluida;
+        setModoCharlaFluida(proximo);
+        if (proximo) {
+            setVozHabilitada(true);
+            vozHabilitadaRef.current = true;
+            if (!hablando && !escuchando) {
+                try {
+                    recognitionRef.current.start();
+                } catch {
+                    // ignorar
+                }
+            }
+        } else {
+            detenerVozYEscucha();
         }
     }
 
     async function enviarMensaje(textoAEnviar = null) {
-        const query = (textoAEnviar || inputTexto).trim();
-        if (!query) return;
+        const query = (textoAEnviar ?? inputTexto).trim();
+        if (!query || cargando) return;
+
+        // Historial reciente para multi-turno (antes de agregar este mensaje nuevo)
+        const historialReciente = mensajes
+            .slice(-10)
+            .map((m) => ({
+                rol: m.remitente === 'usuario' ? 'user' : 'jarvis',
+                texto: m.texto
+            }));
 
         setInputTexto('');
-        setMensajes(prev => [...prev, { remitente: 'usuario', texto: query }]);
+        setMensajes((prev) => [...prev, { remitente: 'usuario', texto: query }]);
         setCargando(true);
 
         try {
-            const data = await api.post('/jarvis/chat', { mensaje: query });
-            const respuestaJarvis = data.respuesta || 'Operación procesada, señor.';
+            const { data } = await api.post('/jarvis/chat', {
+                mensaje: query,
+                historial: historialReciente,
+                ruta_actual: location.pathname,
+                contexto_sesion: contextoSesion
+            });
+
+            const respuestaJarvis = data.respuesta || 'Listo.';
             const vozJarvis = data.sintesis_voz || null;
 
-            setMensajes(prev => [...prev, {
+            if (data.contexto_sesion) {
+                setContextoSesion(data.contexto_sesion);
+            }
+            if (data.motor_ia) {
+                setMotorIa(data.motor_ia);
+            }
+
+            setMensajes((prev) => [...prev, {
                 remitente: 'jarvis',
                 texto: respuestaJarvis,
                 sintesis_voz: vozJarvis,
                 datos: data.datos,
                 razonamiento_pasos: data.razonamiento_pasos,
                 fuente: data.fuente,
-                accion_sugerida: data.accion_sugerida
+                motor_ia: data.motor_ia,
+                accion_sugerida: data.accion_sugerida,
+                ruta_navegacion: data.ruta_navegacion
             }]);
 
+            if (data.auto_navegar && data.ruta_navegacion) {
+                navigate(data.ruta_navegacion);
+            }
+
             hablarTexto(respuestaJarvis, vozJarvis);
-        } catch (err) {
-            const errMsg = 'Disculpe, señor. Hubo una interferencia al consultar los datos del servidor.';
-            const vozErr = 'Disculpe señor, hubo una interferencia de conexión.';
-            setMensajes(prev => [...prev, { remitente: 'jarvis', texto: errMsg }]);
-            hablarTexto(errMsg, vozErr);
+        } catch {
+            const errMsg = 'Hubo un problema al consultar el servidor. Probemos de nuevo en un segundo.';
+            setMensajes((prev) => [...prev, { remitente: 'jarvis', texto: errMsg }]);
+            hablarTexto(errMsg, 'Hubo un problema de conexión con el servidor.');
         } finally {
             setCargando(false);
+        }
+    }
+
+    enviarMensajeRef.current = enviarMensaje;
+
+    function reiniciarConversacion() {
+        detenerVozYEscucha();
+        setModoCharlaFluida(false);
+        setContextoSesion({});
+        setPasosAbiertos({});
+        setMensajes([crearSaludoInicial(usuario)]);
+    }
+
+    async function guardarConfigGemini(claveNueva) {
+        setGuardandoConfigIa(true);
+        setMsgConfigIa('');
+        try {
+            const { data } = await api.post('/jarvis/config-ia', { api_key: claveNueva });
+            setConfigIa(data);
+            setMotorIa(data.gemini_configurado ? 'gemini' : 'local');
+            setApiKeyInput('');
+            setMsgConfigIa(data.gemini_configurado ? '✅ Gemini activado.' : '🧠 Motor Local activado.');
+            setTimeout(() => {
+                setMsgConfigIa('');
+                setMostrarConfigIa(false);
+            }, 1400);
+        } catch {
+            setMsgConfigIa('❌ Error al guardar configuración.');
+        } finally {
+            setGuardandoConfigIa(false);
         }
     }
 
@@ -321,43 +512,60 @@ export default function JarvisWidget() {
             });
             setConsultaPendienteParaMi(null);
             setRespuestaMiTexto('');
-        } catch (err) {
+        } catch {
             alert('Error al enviar la respuesta.');
         }
     }
 
-    function ejecutarAccion(accion) {
+    function ejecutarAccion(msg) {
+        if (msg?.ruta_navegacion) {
+            setAbierto(false);
+            navigate(msg.ruta_navegacion);
+            return;
+        }
+        const accion = typeof msg === 'string' ? msg : msg?.accion_sugerida;
         if (!accion) return;
         setAbierto(false);
-        if (accion.includes('Remitos')) navigate('/remitos');
+        if (accion.includes('Mi Ruta') || accion.includes('Mapa')) navigate('/mi-ruta');
+        else if (accion.includes('Remitos')) navigate('/remitos');
         else if (accion.includes('Producción') || accion.includes('Insumos')) navigate('/produccion');
-        else if (accion.includes('Cuentas Corrientes') || accion.includes('Clientes')) navigate('/clientes');
-        else if (accion.includes('Inventario') || accion.includes('Stock') || accion.includes('Ajustar')) navigate('/productos');
-        else if (accion.includes('Despacho') || accion.includes('Depósito') || accion.includes('Kanban')) navigate('/deposito-kanban');
+        else if (accion.includes('Cuentas') || accion.includes('Clientes')) navigate('/clientes');
+        else if (accion.includes('Productos') || accion.includes('Inventario') || accion.includes('Stock') || accion.includes('Sugeridor')) navigate('/productos');
+        else if (accion.includes('Depósito') || accion.includes('Kanban') || accion.includes('Despacho')) navigate('/deposito-kanban');
+        else if (accion.includes('Pedidos Web')) navigate('/pedidos-web');
+        else if (accion.includes('Retención')) navigate('/retencion');
+        else if (accion.includes('Conciliación')) navigate('/conciliacion');
+        else if (accion.includes('Gastos')) navigate('/gastos');
         else if (accion.includes('Reportes')) navigate('/reportes-diarios');
         else if (accion.includes('Proveedores')) navigate('/proveedores');
     }
 
-    const otrosOnline = usuariosOnline.filter(u => u.id !== usuario?.id);
+    function copiarTrackingUrl(urlRelativa, idx) {
+        const fullUrl = `${window.location.origin}${urlRelativa}`;
+        navigator.clipboard?.writeText(fullUrl).then(() => {
+            setCopiadoIdx(idx);
+            setTimeout(() => setCopiadoIdx(null), 2000);
+        }).catch(() => {});
+    }
 
-    const sugerenciasRapidas = [
-        'Dólar blue hoy y costo de insumos',
-        '¿Cómo está el clima para el reparto de hoy?',
-        'Analizá el negocio y dame un plan estratégico',
-        '¿Quién está conectado en la red?',
-        otrosOnline.length > 0 ? `Preguntale a ${otrosOnline[0].nombre} cómo viene el despacho` : 'Generar remito automático para el pedido MP-1001',
-        '¿Qué productos tienen predicción de quiebre de stock?',
-        'Monitorear alertas críticas del sistema'
+    const otrosOnline = usuariosOnline.filter((u) => u.id !== usuario?.id);
+    const sugerenciasMostradas = [
+        ...sugerenciasCtx.slice(0, 4),
+        ...(otrosOnline.length > 0 ? [`Preguntale a ${otrosOnline[0].nombre} cómo va todo`] : [])
     ];
+
+    const estadoVozLabel = escuchando
+        ? '🔴 Escuchando...'
+        : (cargando ? '⏳ Pensando...' : (hablando ? '🔊 Hablando...' : (modoCharlaFluida ? '🎙️ Charla fluida lista' : `${usuariosOnline.length} en red`)));
 
     return (
         <>
-            {/* BOTÓN FLOTANTE TRIGGER CON NÚCLEO REACTIVO "ARC REACTOR" */}
+            {/* BOTÓN FLOTANTE TRIGGER */}
             <div className="jarvis-fab-wrapper no-print">
                 <button
                     type="button"
                     onClick={() => setAbierto(!abierto)}
-                    title="J.A.R.V.I.S. • Inteligencia Operacional MCP"
+                    title="J.A.R.V.I.S. • Copiloto Conversacional Mix Point"
                     style={{
                         width: 60,
                         height: 60,
@@ -411,16 +619,16 @@ export default function JarvisWidget() {
                 </button>
             </div>
 
-            {/* PANEL PRINCIPAL DE JARVIS */}
+            {/* PANEL PRINCIPAL */}
             {abierto && (
                 <div className="jarvis-modal no-print" style={{
                     position: 'fixed',
                     bottom: 84,
                     right: 20,
-                    width: 450,
-                    maxWidth: '92vw',
-                    height: 620,
-                    maxHeight: '84vh',
+                    width: 460,
+                    maxWidth: '94vw',
+                    height: 640,
+                    maxHeight: '85vh',
                     borderRadius: 20,
                     background: '#0d111a',
                     border: '1.5px solid rgba(245, 158, 11, 0.4)',
@@ -430,22 +638,21 @@ export default function JarvisWidget() {
                     zIndex: 99999,
                     overflow: 'hidden'
                 }}>
-                    {/* CABECERA CON NÚCLEO HOLOGRÁFICO "ARC REACTOR" */}
+                    {/* CABECERA */}
                     <div style={{
-                        padding: '14px 18px',
+                        padding: '12px 16px',
                         background: 'linear-gradient(180deg, rgba(26, 34, 52, 0.95) 0%, rgba(15, 19, 29, 0.95) 100%)',
-                        borderBottom: '1px solid rgba(245, 158, 11, 0.25)',
-                        position: 'relative'
+                        borderBottom: '1px solid rgba(245, 158, 11, 0.25)'
                     }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                                 <div
                                     className={`jarvis-arc-reactor ${hablando ? 'jarvis-orb-speaking' : ''} ${escuchando ? 'jarvis-orb-listening' : ''}`}
                                     onClick={toggleEscucha}
-                                    title={escuchando ? 'Click para detener escucha' : 'Click para hablar'}
+                                    title={escuchando ? 'Detener escucha' : 'Tocar para hablar'}
                                     style={{
-                                        width: 50,
-                                        height: 50,
+                                        width: 46,
+                                        height: 46,
                                         borderRadius: '50%',
                                         position: 'relative',
                                         display: 'flex',
@@ -455,19 +662,17 @@ export default function JarvisWidget() {
                                         background: 'radial-gradient(circle, #1e293b 0%, #0a0e17 100%)',
                                         boxShadow: hablando
                                             ? '0 0 25px rgba(245, 158, 11, 0.7), inset 0 0 15px rgba(245, 158, 11, 0.5)'
-                                            : (escuchando ? '0 0 30px rgba(239, 68, 68, 0.8), inset 0 0 15px rgba(239, 68, 68, 0.6)' : '0 0 15px rgba(245, 158, 11, 0.3)'),
-                                        transition: 'all 0.3s ease'
+                                            : (escuchando ? '0 0 30px rgba(239, 68, 68, 0.8), inset 0 0 15px rgba(239, 68, 68, 0.6)' : '0 0 15px rgba(245, 158, 11, 0.3)')
                                     }}
                                 >
-                                    <div className="jarvis-ring-outer" style={{
+                                    <div style={{
                                         position: 'absolute',
                                         inset: -3,
                                         borderRadius: '50%',
                                         border: '2px dashed #C9A227',
                                         animation: 'jarvisOrbRotate 6s linear infinite'
                                     }} />
-
-                                    <div className="jarvis-ring-inner" style={{
+                                    <div style={{
                                         position: 'absolute',
                                         inset: 3,
                                         borderRadius: '50%',
@@ -476,10 +681,9 @@ export default function JarvisWidget() {
                                         borderBottomColor: '#f59e0b',
                                         animation: 'jarvisOrbRotateReverse 3s linear infinite'
                                     }} />
-
-                                    <div className="jarvis-core-center" style={{
-                                        width: 26,
-                                        height: 26,
+                                    <div style={{
+                                        width: 24,
+                                        height: 24,
                                         borderRadius: '50%',
                                         background: escuchando
                                             ? 'radial-gradient(circle, #ef4444 0%, #991b1b 100%)'
@@ -487,62 +691,60 @@ export default function JarvisWidget() {
                                         display: 'flex',
                                         alignItems: 'center',
                                         justifyContent: 'center',
-                                        boxShadow: '0 0 18px rgba(245, 158, 11, 0.9), inset 0 0 6px #fff',
-                                        animation: hablando ? 'jarvisPulseCore 0.7s infinite alternate' : 'none'
+                                        boxShadow: '0 0 16px rgba(245, 158, 11, 0.9), inset 0 0 6px #fff'
                                     }}>
                                         {escuchando ? (
-                                            <IconMicrofono style={{ width: 14, height: 14, color: '#fff' }} />
+                                            <IconMicrofono style={{ width: 13, height: 13, color: '#fff' }} />
                                         ) : (
-                                            <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#fff', boxShadow: '0 0 6px #fff' }} />
+                                            <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#fff' }} />
                                         )}
                                     </div>
                                 </div>
 
                                 <div>
-                                    <div style={{
-                                        fontWeight: 800,
-                                        fontSize: 15,
-                                        color: '#fff',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: 8
-                                    }}>
+                                    <div style={{ fontWeight: 800, fontSize: 15, color: '#fff', display: 'flex', alignItems: 'center', gap: 6 }}>
                                         <span>J.A.R.V.I.S.</span>
                                         <span style={{
                                             fontSize: 9.5,
                                             padding: '2px 6px',
                                             borderRadius: 4,
-                                            background: 'rgba(245, 158, 11, 0.2)',
-                                            color: '#f59e0b',
-                                            border: '1px solid rgba(245, 158, 11, 0.4)',
+                                            background: motorIa === 'gemini' || configIa.gemini_configurado ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.2)',
+                                            color: motorIa === 'gemini' || configIa.gemini_configurado ? '#34d399' : '#f59e0b',
+                                            border: `1px solid ${motorIa === 'gemini' || configIa.gemini_configurado ? 'rgba(16, 185, 129, 0.45)' : 'rgba(245, 158, 11, 0.4)'}`,
                                             fontWeight: 800
                                         }}>
-                                            MCP • WEB • RED
+                                            {motorIa === 'gemini' || configIa.gemini_configurado ? '⚡ GEMINI + ERP' : '🧠 ERP LOCAL'}
                                         </span>
                                     </div>
                                     <div style={{ fontSize: 11, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                                        <span style={{
-                                            width: 7,
-                                            height: 7,
-                                            borderRadius: '50%',
-                                            background: '#10b981',
-                                            boxShadow: '0 0 8px currentColor'
-                                        }} />
-                                        <span>
-                                            {usuariosOnline.length} miembro(s) en red
-                                        </span>
+                                        <span style={{ width: 7, height: 7, borderRadius: '50%', background: escuchando ? '#ef4444' : '#10b981' }} />
+                                        <span>{estadoVozLabel}</span>
                                     </div>
                                 </div>
                             </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                <button
+                                    type="button"
+                                    onClick={toggleCharlaFluida}
+                                    title="Modo charla continua por voz (manos libres)"
+                                    style={{
+                                        background: modoCharlaFluida ? 'rgba(239, 68, 68, 0.22)' : 'rgba(255, 255, 255, 0.06)',
+                                        border: `1px solid ${modoCharlaFluida ? '#ef4444' : 'rgba(255, 255, 255, 0.12)'}`,
+                                        color: modoCharlaFluida ? '#fca5a5' : '#cbd5e1',
+                                        borderRadius: 8,
+                                        cursor: 'pointer',
+                                        padding: '4px 7px',
+                                        fontSize: 11,
+                                        fontWeight: 700
+                                    }}
+                                >
+                                    {modoCharlaFluida ? '🎙️ Fluida ON' : '🎙️ Charla'}
+                                </button>
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        if (hablando) {
-                                            window.speechSynthesis?.cancel();
-                                            setHablando(false);
-                                        }
+                                        if (hablando) detenerVozYEscucha();
                                         setVozHabilitada(!vozHabilitada);
                                     }}
                                     title={vozHabilitada ? 'Silenciar voz' : 'Activar voz'}
@@ -552,41 +754,76 @@ export default function JarvisWidget() {
                                         color: vozHabilitada ? '#f59e0b' : '#64748b',
                                         borderRadius: 8,
                                         cursor: 'pointer',
-                                        padding: '5px 8px',
-                                        fontSize: 13
+                                        padding: '4px 7px',
+                                        fontSize: 12
                                     }}
                                 >
                                     {vozHabilitada ? '🔊' : '🔇'}
                                 </button>
                                 <button
                                     type="button"
+                                    onClick={reiniciarConversacion}
+                                    title="Nueva charla (limpiar memoria e historial)"
+                                    style={{
+                                        background: 'rgba(255, 255, 255, 0.05)',
+                                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                                        color: '#cbd5e1',
+                                        borderRadius: 8,
+                                        cursor: 'pointer',
+                                        padding: '4px 7px',
+                                        fontSize: 12
+                                    }}
+                                >
+                                    🧹
+                                </button>
+                                {usuario?.rol === 'admin' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setMostrarConfigIa((v) => !v)}
+                                        title="Configurar motor Gemini (Opcional)"
+                                        style={{
+                                            background: mostrarConfigIa ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.05)',
+                                            border: '1px solid rgba(255, 255, 255, 0.12)',
+                                            color: '#cbd5e1',
+                                            borderRadius: 8,
+                                            cursor: 'pointer',
+                                            padding: '4px 7px',
+                                            fontSize: 12
+                                        }}
+                                    >
+                                        ⚙️
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
                                     onClick={() => {
-                                        if (window.speechSynthesis) window.speechSynthesis.cancel();
-                                        setHablando(false);
+                                        setModoCharlaFluida(false);
+                                        detenerVozYEscucha();
                                         setAbierto(false);
                                     }}
+                                    title="Cerrar"
                                     style={{
                                         background: 'transparent',
                                         border: 'none',
                                         color: '#94a3b8',
                                         cursor: 'pointer',
-                                        padding: 6
+                                        padding: 4
                                     }}
                                 >
-                                    <IconClose style={{ width: 18, height: 18 }} />
+                                    <IconClose style={{ width: 17, height: 17 }} />
                                 </button>
                             </div>
                         </div>
 
                         {/* ONDAS DE AUDIO */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, marginTop: 10, height: 14 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, marginTop: 8, height: 12 }}>
                             {audioFrecuencia.map((alt, i) => (
                                 <div
                                     key={i}
                                     style={{
                                         width: 3,
                                         height: `${alt}px`,
-                                        background: hablando ? '#f59e0b' : (escuchando ? '#ef4444' : 'rgba(255, 255, 255, 0.2)'),
+                                        background: hablando ? '#f59e0b' : (escuchando ? '#ef4444' : 'rgba(255, 255, 255, 0.18)'),
                                         borderRadius: 2,
                                         transition: 'height 0.1s ease'
                                     }}
@@ -595,7 +832,78 @@ export default function JarvisWidget() {
                         </div>
                     </div>
 
-                    {/* BARRA DE PERSONAS EN LÍNEA EN LA RED */}
+                    {/* PANEL CONFIGURACIÓN MOTOR IA (ADMIN) */}
+                    {mostrarConfigIa && usuario?.rol === 'admin' && (
+                        <div style={{
+                            padding: '10px 14px',
+                            background: '#080c14',
+                            borderBottom: '1px solid rgba(245, 158, 11, 0.35)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8
+                        }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: '#e2e8f0' }}>
+                                <span>
+                                    Estado: <strong>{configIa.gemini_configurado ? `⚡ Gemini activo (${configIa.origen})` : '🧠 Motor Local ERP gratuito'}</strong>
+                                </span>
+                                {msgConfigIa && <span style={{ color: '#fbbf24', fontWeight: 700 }}>{msgConfigIa}</span>}
+                            </div>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                                <input
+                                    type="password"
+                                    value={apiKeyInput}
+                                    onChange={(e) => setApiKeyInput(e.target.value)}
+                                    placeholder="Pegar GEMINI_API_KEY (opcional)..."
+                                    style={{
+                                        flex: 1,
+                                        background: '#0f172a',
+                                        border: '1px solid rgba(255,255,255,0.2)',
+                                        borderRadius: 6,
+                                        padding: '6px 9px',
+                                        color: '#fff',
+                                        fontSize: 12
+                                    }}
+                                />
+                                <button
+                                    type="button"
+                                    disabled={guardandoConfigIa || !apiKeyInput.trim()}
+                                    onClick={() => guardarConfigGemini(apiKeyInput.trim())}
+                                    style={{
+                                        background: '#f59e0b',
+                                        border: 'none',
+                                        borderRadius: 6,
+                                        padding: '6px 10px',
+                                        color: '#0f131d',
+                                        fontWeight: 800,
+                                        fontSize: 11.5,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    Guardar
+                                </button>
+                                {configIa.gemini_configurado && configIa.origen === 'db' && (
+                                    <button
+                                        type="button"
+                                        disabled={guardandoConfigIa}
+                                        onClick={() => guardarConfigGemini('')}
+                                        style={{
+                                            background: 'rgba(239, 68, 68, 0.2)',
+                                            border: '1px solid rgba(239, 68, 68, 0.5)',
+                                            borderRadius: 6,
+                                            padding: '6px 8px',
+                                            color: '#fca5a5',
+                                            fontSize: 11,
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        Quitar
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* BARRA DE EQUIPO CONECTADO */}
                     {usuariosOnline.length > 0 && (
                         <div style={{
                             padding: '6px 12px',
@@ -606,13 +914,13 @@ export default function JarvisWidget() {
                             gap: 8,
                             overflowX: 'auto'
                         }}>
-                            <span style={{ fontSize: 10.5, color: '#64748b', textTransform: 'uppercase', fontWeight: 800 }}>En red:</span>
-                            {usuariosOnline.map(u => (
+                            <span style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase', fontWeight: 800 }}>En red:</span>
+                            {usuariosOnline.map((u) => (
                                 <button
                                     key={u.id}
                                     type="button"
-                                    onClick={() => enviarMensaje(`Preguntale a ${u.nombre} si ya revisó el stock`)}
-                                    title={`Click para pedirle a Jarvis que le consulte a ${u.nombre}`}
+                                    onClick={() => enviarMensaje(`Preguntale a ${u.nombre} cómo vienen los pedidos`)}
+                                    title={`Enviar consulta en vivo a ${u.nombre}`}
                                     style={{
                                         background: u.id === usuario?.id ? 'rgba(59, 130, 246, 0.15)' : 'rgba(16, 185, 129, 0.15)',
                                         border: `1px solid ${u.id === usuario?.id ? '#3b82f6' : '#10b981'}`,
@@ -635,7 +943,7 @@ export default function JarvisWidget() {
                         </div>
                     )}
 
-                    {/* BANNER DE CONSULTA ENTRANTE DIRIGIDA AL USUARIO ACTUAL */}
+                    {/* CONSULTA ENTRANTE DEL EQUIPO */}
                     {consultaPendienteParaMi && (
                         <div style={{
                             background: 'rgba(245, 158, 11, 0.15)',
@@ -646,17 +954,17 @@ export default function JarvisWidget() {
                             gap: 6
                         }}>
                             <div style={{ fontSize: 12, fontWeight: 700, color: '#f59e0b' }}>
-                                🔔 Jarvis te pregunta por solicitud del equipo:
+                                🔔 Jarvis te pregunta por pedido del equipo:
                             </div>
                             <div style={{ fontSize: 13, color: '#fff' }}>
-                                "{consultaPendienteParaMi.consulta}"
+                                &ldquo;{consultaPendienteParaMi.consulta}&rdquo;
                             </div>
                             <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                                 <input
                                     type="text"
                                     value={respuestaMiTexto}
                                     onChange={(e) => setRespuestaMiTexto(e.target.value)}
-                                    placeholder="Tu respuesta inmediata para Jarvis..."
+                                    placeholder="Tu respuesta para Jarvis..."
                                     style={{
                                         flex: 1,
                                         background: '#0d111a',
@@ -690,13 +998,13 @@ export default function JarvisWidget() {
                         </div>
                     )}
 
-                    {/* BANNER DE ALERTA MCP */}
+                    {/* BANNER DE ALERTA */}
                     {alertasBanner && (
                         <div style={{
-                            background: 'rgba(239, 68, 68, 0.15)',
+                            background: 'rgba(239, 68, 68, 0.14)',
                             borderBottom: '1px solid rgba(239, 68, 68, 0.3)',
                             padding: '6px 14px',
-                            color: '#f87171',
+                            color: '#fca5a5',
                             fontSize: 11.5,
                             fontWeight: 600,
                             display: 'flex',
@@ -705,6 +1013,7 @@ export default function JarvisWidget() {
                         }}>
                             <span>⚠️ {alertasBanner}</span>
                             <button
+                                type="button"
                                 onClick={() => enviarMensaje('Monitorear alertas críticas del sistema')}
                                 style={{ background: 'none', border: 'none', color: '#fff', textDecoration: 'underline', cursor: 'pointer', fontSize: 11 }}
                             >
@@ -716,7 +1025,7 @@ export default function JarvisWidget() {
                     {/* CUERPO DEL CHAT */}
                     <div ref={scrollRef} style={{
                         flex: 1,
-                        padding: '16px 14px',
+                        padding: '14px',
                         overflowY: 'auto',
                         display: 'flex',
                         flexDirection: 'column',
@@ -724,6 +1033,9 @@ export default function JarvisWidget() {
                     }}>
                         {mensajes.map((msg, index) => {
                             const esUsuario = msg.remitente === 'usuario';
+                            const badge = msg.fuente ? FUENTE_BADGES[msg.fuente] : null;
+                            const trackingUrl = msg.datos?.tracking_url;
+
                             return (
                                 <div
                                     key={index}
@@ -733,66 +1045,90 @@ export default function JarvisWidget() {
                                         alignItems: esUsuario ? 'flex-end' : 'flex-start'
                                     }}
                                 >
-                                    {/* BADGE DE ORIGEN / FUENTE EN MENSAJES DE JARVIS */}
-                                    {!esUsuario && msg.fuente && (
-                                        <div style={{ marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                                            <span style={{
-                                                fontSize: 9.5,
-                                                padding: '2px 7px',
-                                                borderRadius: 4,
-                                                fontWeight: 800,
-                                                letterSpacing: 0.3,
-                                                background: msg.fuente.includes('dolar')
-                                                    ? 'rgba(245, 158, 11, 0.2)'
-                                                    : (msg.fuente.includes('clima')
-                                                        ? 'rgba(6, 182, 212, 0.2)'
-                                                        : (msg.fuente.includes('sentry')
-                                                            ? 'rgba(239, 68, 68, 0.2)'
-                                                            : (msg.fuente.includes('red')
-                                                                ? 'rgba(16, 185, 129, 0.2)'
-                                                                : 'rgba(147, 51, 234, 0.2)'))),
-                                                color: msg.fuente.includes('dolar')
-                                                    ? '#fbbf24'
-                                                    : (msg.fuente.includes('clima')
-                                                        ? '#38bdf8'
-                                                        : (msg.fuente.includes('sentry')
-                                                            ? '#f87171'
-                                                            : (msg.fuente.includes('red')
-                                                                ? '#34d399'
-                                                                : '#c084fc'))),
-                                                border: `1px solid ${msg.fuente.includes('dolar') ? 'rgba(245, 158, 11, 0.4)' : 'rgba(255, 255, 255, 0.15)'}`
-                                            }}>
-                                                {msg.fuente === 'web_dolar' && '🌐 DÓLAR EN VIVO'}
-                                                {msg.fuente === 'web_clima' && '🌦️ SATELITAL EN VIVO'}
-                                                {msg.fuente === 'web_busqueda' && '🌐 BÚSQUEDA WEB'}
-                                                {msg.fuente === 'mcp_estrategico' && '📊 ESTRATEGIA HOLÍSTICA'}
-                                                {msg.fuente === 'sentry_autonomo' && '🛡️ SENTRY 24/7'}
-                                                {msg.fuente === 'red_local' && '⚡ RED DE TERMINALES'}
-                                                {msg.fuente === 'mcp_db' && '🔒 VALIDACIÓN MCP'}
-                                                {msg.fuente === 'mcp_stock_predictivo' && '📈 PREDICCIÓN RUNWAY'}
-                                                {msg.fuente === 'mcp_alertas' && '⚠️ AUDITORÍA MCP'}
-                                                {msg.fuente === 'mcp_cuentas_corrientes' && '💳 RIESGO CREDITICIO'}
-                                                {msg.fuente === 'mcp_produccion' && '🏭 SIMULACIÓN LOTE'}
-                                            </span>
+                                    {!esUsuario && (badge || msg.motor_ia === 'gemini') && (
+                                        <div style={{ marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
+                                            {badge && (
+                                                <span style={{
+                                                    fontSize: 9.5,
+                                                    padding: '2px 7px',
+                                                    borderRadius: 4,
+                                                    fontWeight: 800,
+                                                    background: badge.bg,
+                                                    color: badge.color,
+                                                    border: '1px solid rgba(255, 255, 255, 0.14)'
+                                                }}>
+                                                    {badge.label}
+                                                </span>
+                                            )}
+                                            {msg.motor_ia === 'gemini' && (
+                                                <span style={{
+                                                    fontSize: 9,
+                                                    padding: '2px 5px',
+                                                    borderRadius: 4,
+                                                    fontWeight: 800,
+                                                    background: 'rgba(16, 185, 129, 0.18)',
+                                                    color: '#34d399',
+                                                    border: '1px solid rgba(16, 185, 129, 0.35)'
+                                                }}>
+                                                    ⚡ Gemini
+                                                </span>
+                                            )}
                                         </div>
                                     )}
 
                                     <div style={{
-                                        maxWidth: '88%',
-                                        padding: '10px 14px',
+                                        maxWidth: '89%',
+                                        padding: '10px 13px',
                                         borderRadius: 14,
                                         borderBottomRightRadius: esUsuario ? 2 : 14,
                                         borderBottomLeftRadius: !esUsuario ? 2 : 14,
                                         background: esUsuario ? '#2563eb' : 'rgba(30, 41, 59, 0.85)',
                                         color: '#fff',
                                         fontSize: 13,
-                                        lineHeight: 1.45,
+                                        lineHeight: 1.48,
                                         border: esUsuario ? 'none' : '1px solid rgba(245, 158, 11, 0.25)',
                                         whiteSpace: 'pre-wrap'
                                     }}>
                                         {msg.texto}
 
-                                        {/* DESGLOSE ANALÍTICO CHAIN-OF-THOUGHT (CoT) */}
+                                        {!esUsuario && trackingUrl && (
+                                            <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => copiarTrackingUrl(trackingUrl, index)}
+                                                    style={{
+                                                        background: 'rgba(59, 130, 246, 0.2)',
+                                                        border: '1px solid rgba(59, 130, 246, 0.5)',
+                                                        color: '#93c5fd',
+                                                        borderRadius: 6,
+                                                        padding: '4px 9px',
+                                                        fontSize: 11,
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer'
+                                                    }}
+                                                >
+                                                    {copiadoIdx === index ? '✅ Copiado' : '🔗 Copiar enlace'}
+                                                </button>
+                                                <a
+                                                    href={trackingUrl}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    style={{
+                                                        background: 'rgba(16, 185, 129, 0.18)',
+                                                        border: '1px solid rgba(16, 185, 129, 0.45)',
+                                                        color: '#6ee7b7',
+                                                        borderRadius: 6,
+                                                        padding: '4px 9px',
+                                                        fontSize: 11,
+                                                        fontWeight: 700,
+                                                        textDecoration: 'none'
+                                                    }}
+                                                >
+                                                    🌐 Abrir tracking
+                                                </a>
+                                            </div>
+                                        )}
+
                                         {!esUsuario && msg.razonamiento_pasos && msg.razonamiento_pasos.length > 0 && (
                                             <div style={{ marginTop: 10, borderTop: '1px dashed rgba(245, 158, 11, 0.3)', paddingTop: 8 }}>
                                                 <button
@@ -813,7 +1149,7 @@ export default function JarvisWidget() {
                                                     }}
                                                 >
                                                     <span>🧠</span>
-                                                    <span>{pasosAbiertos[index] ? 'Ocultar Razonamiento Analítico (CoT)' : 'Ver Razonamiento Chain-of-Thought (3 pasos)'}</span>
+                                                    <span>{pasosAbiertos[index] ? 'Ocultar análisis paso a paso' : 'Ver análisis paso a paso'}</span>
                                                     <span style={{ fontSize: 9 }}>{pasosAbiertos[index] ? '▲' : '▼'}</span>
                                                 </button>
 
@@ -830,14 +1166,7 @@ export default function JarvisWidget() {
                                                     }}>
                                                         {msg.razonamiento_pasos.map((p, pIdx) => (
                                                             <div key={pIdx} style={{ fontSize: 11.5 }}>
-                                                                <div style={{
-                                                                    fontWeight: 800,
-                                                                    color: '#f59e0b',
-                                                                    display: 'flex',
-                                                                    alignItems: 'center',
-                                                                    gap: 6,
-                                                                    marginBottom: 3
-                                                                }}>
+                                                                <div style={{ fontWeight: 800, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
                                                                     <span>{p.icono}</span>
                                                                     <span>Paso {p.paso}: {p.fase}</span>
                                                                 </div>
@@ -852,10 +1181,10 @@ export default function JarvisWidget() {
                                         )}
                                     </div>
 
-                                    {msg.accion_sugerida && (
+                                    {(msg.accion_sugerida || msg.ruta_navegacion) && (
                                         <button
                                             type="button"
-                                            onClick={() => ejecutarAccion(msg.accion_sugerida)}
+                                            onClick={() => ejecutarAccion(msg)}
                                             style={{
                                                 marginTop: 6,
                                                 background: 'rgba(255, 255, 255, 0.08)',
@@ -868,7 +1197,7 @@ export default function JarvisWidget() {
                                                 cursor: 'pointer'
                                             }}
                                         >
-                                            🚀 {msg.accion_sugerida}
+                                            🚀 {msg.accion_sugerida || `Abrir ${msg.ruta_navegacion}`}
                                         </button>
                                     )}
                                 </div>
@@ -877,12 +1206,81 @@ export default function JarvisWidget() {
 
                         {cargando && (
                             <div style={{ color: '#f59e0b', fontSize: 12, fontStyle: 'italic' }}>
-                                J.A.R.V.I.S. consultando red y base de datos...
+                                J.A.R.V.I.S. analizando datos en tiempo real...
                             </div>
                         )}
                     </div>
 
-                    {/* SUGERENCIAS RÁPIDAS */}
+                    {/* MEMORIA DE CONTEXTO ACTIVA */}
+                    {(contextoSesion.ultimo_remito || contextoSesion.ultimo_cliente || contextoSesion.ultimo_producto) && (
+                        <div style={{
+                            padding: '5px 12px',
+                            background: '#0b1220',
+                            borderTop: '1px solid rgba(245, 158, 11, 0.15)',
+                            display: 'flex',
+                            gap: 6,
+                            flexWrap: 'wrap',
+                            alignItems: 'center'
+                        }}>
+                            <span style={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>FOCO:</span>
+                            {contextoSesion.ultimo_remito && (
+                                <button
+                                    type="button"
+                                    onClick={() => setContextoSesion((c) => ({ ...c, ultimo_remito: null }))}
+                                    title="Soltar remito en foco"
+                                    style={{
+                                        background: 'rgba(139, 92, 246, 0.2)',
+                                        border: '1px solid rgba(139, 92, 246, 0.4)',
+                                        color: '#c4b5fd',
+                                        borderRadius: 10,
+                                        padding: '1px 7px',
+                                        fontSize: 10.5,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    📌 Remito #{contextoSesion.ultimo_remito.numero} ×
+                                </button>
+                            )}
+                            {contextoSesion.ultimo_cliente && (
+                                <button
+                                    type="button"
+                                    onClick={() => setContextoSesion((c) => ({ ...c, ultimo_cliente: null }))}
+                                    title="Soltar cliente en foco"
+                                    style={{
+                                        background: 'rgba(236, 72, 153, 0.2)',
+                                        border: '1px solid rgba(236, 72, 153, 0.4)',
+                                        color: '#f9a8d4',
+                                        borderRadius: 10,
+                                        padding: '1px 7px',
+                                        fontSize: 10.5,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    📌 {contextoSesion.ultimo_cliente.nombre} ×
+                                </button>
+                            )}
+                            {contextoSesion.ultimo_producto && (
+                                <button
+                                    type="button"
+                                    onClick={() => setContextoSesion((c) => ({ ...c, ultimo_producto: null }))}
+                                    title="Soltar producto en foco"
+                                    style={{
+                                        background: 'rgba(245, 158, 11, 0.2)',
+                                        border: '1px solid rgba(245, 158, 11, 0.4)',
+                                        color: '#fcd34d',
+                                        borderRadius: 10,
+                                        padding: '1px 7px',
+                                        fontSize: 10.5,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    📌 {contextoSesion.ultimo_producto.nombre} ×
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    {/* SUGERENCIAS CONTEXTUALES */}
                     <div style={{
                         padding: '8px 12px',
                         background: '#090d15',
@@ -891,7 +1289,7 @@ export default function JarvisWidget() {
                         gap: 6,
                         overflowX: 'auto'
                     }}>
-                        {sugerenciasRapidas.map((sug, i) => (
+                        {sugerenciasMostradas.map((sug, i) => (
                             <button
                                 key={i}
                                 type="button"
@@ -914,7 +1312,7 @@ export default function JarvisWidget() {
 
                     {/* INPUT Y ENVÍO */}
                     <div style={{
-                        padding: '12px',
+                        padding: '10px 12px',
                         background: '#0f1420',
                         borderTop: '1px solid rgba(245, 158, 11, 0.25)',
                         display: 'flex',
@@ -928,11 +1326,11 @@ export default function JarvisWidget() {
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') enviarMensaje();
                             }}
-                            placeholder="Preguntale a alguien del equipo o a J.A.R.V.I.S..."
+                            placeholder={escuchando ? 'Escuchando tu voz...' : 'Charlá con J.A.R.V.I.S. o pedile una acción...'}
                             style={{
                                 flex: 1,
                                 background: 'rgba(255, 255, 255, 0.05)',
-                                border: '1px solid rgba(255, 255, 255, 0.15)',
+                                border: `1px solid ${escuchando ? '#ef4444' : 'rgba(255, 255, 255, 0.15)'}`,
                                 borderRadius: 10,
                                 padding: '8px 12px',
                                 color: '#fff',
@@ -952,13 +1350,14 @@ export default function JarvisWidget() {
                                 padding: '8px 10px',
                                 cursor: 'pointer'
                             }}
-                            title="Reconocimiento por voz"
+                            title="Hablar ahora"
                         >
                             <IconMicrofono style={{ width: 16, height: 16 }} />
                         </button>
 
                         <button
                             type="button"
+                            disabled={cargando}
                             onClick={() => enviarMensaje()}
                             style={{
                                 background: '#f59e0b',
@@ -968,7 +1367,8 @@ export default function JarvisWidget() {
                                 padding: '8px 14px',
                                 fontWeight: 800,
                                 fontSize: 13,
-                                cursor: 'pointer'
+                                cursor: 'pointer',
+                                opacity: cargando ? 0.6 : 1
                             }}
                         >
                             Enviar

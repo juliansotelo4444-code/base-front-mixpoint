@@ -11,6 +11,7 @@ import {
 import NotificacionesDropdown from './NotificacionesDropdown';
 import JarvisWidget from './JarvisWidget';
 import OfflineBanner from './OfflineBanner';
+import PwaUpdateBanner from './PwaUpdateBanner';
 import PreferenciasModal from './PreferenciasModal';
 
 const NAV_ITEMS = [
@@ -84,6 +85,7 @@ export default function Layout() {
     return (
         <div className={`app-root-layout ${hudClass}`}>
             <OfflineBanner />
+            <PwaUpdateBanner />
 
             {/* BARRA SUPERIOR EXCLUSIVA PARA MÓVIL */}
             <header className="mobile-topbar no-print">

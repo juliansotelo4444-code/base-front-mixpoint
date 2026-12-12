@@ -45,6 +45,7 @@ export function useKanbanSocket(onEvento) {
             'remito:liberado',
             'remito:editado',
             'remito:estado_cambiado',
+            'remito:pago_cambiado',
             'remito:repartidor_asignado',
             'remito:ubicacion_actualizada',
             'kanban:movido',

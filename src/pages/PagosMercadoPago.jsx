@@ -18,6 +18,7 @@ export default function PagosMercadoPago() {
     const [pagos, setPagos] = useState([]);
     const [cuentaInfo, setCuentaInfo] = useState(null);
     const [horas, setHoras] = useState(24);
+    const [filtroTipo, setFiltroTipo] = useState('todos');
     const [busqueda, setBusqueda] = useState('');
     const [error, setError] = useState('');
     const [ultimaConsulta, setUltimaConsulta] = useState(null);
@@ -50,7 +51,22 @@ export default function PagosMercadoPago() {
         return () => clearInterval(timer);
     }, [cargarPagos]);
 
+    const resumen = pagos.reduce((acc, p) => {
+        if (p.tipo_movimiento === 'salida') {
+            acc.cantidad_salidas += 1;
+            acc.total_salidas += Number(p.monto || 0);
+        } else {
+            acc.cantidad_entradas += 1;
+            acc.total_entradas += Number(p.monto || 0);
+        }
+        return acc;
+    }, { cantidad_entradas: 0, total_entradas: 0, cantidad_salidas: 0, total_salidas: 0 });
+    resumen.balance_neto = resumen.total_entradas - resumen.total_salidas;
+
     const pagosFiltrados = pagos.filter((p) => {
+        if (filtroTipo !== 'todos' && (p.tipo_movimiento || 'entrada') !== filtroTipo) {
+            return false;
+        }
         if (!busqueda.trim()) return true;
         const q = busqueda.toLowerCase();
         return (
@@ -87,7 +103,7 @@ export default function PagosMercadoPago() {
                         </span>
                     </div>
                     <p className="muted text-sm" style={{ marginTop: 4 }}>
-                        Consulta en tiempo real de transferencias y cobros entrantes (Solo lectura)
+                        Consulta en tiempo real de transferencias entrantes y pagos salientes (Solo lectura)
                         {cuentaInfo?.nickname ? ` · Cuenta: ${cuentaInfo.nickname}` : ''}
                     </p>
                 </div>
@@ -141,13 +157,52 @@ export default function PagosMercadoPago() {
                 </div>
             ) : (
                 <>
+                    {/* RESUMEN DE ENTRADAS VS SALIDAS */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+                        <div className="card" style={{ padding: '14px 16px', borderLeft: '5px solid #059669', background: '#FFFFFF' }}>
+                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#047857', textTransform: 'uppercase' }}>
+                                ⬇️ Entradas (Recibidas)
+                            </div>
+                            <div className="mono" style={{ fontSize: 22, fontWeight: 900, color: '#047857', marginTop: 4 }}>
+                                + {fmtMoney(resumen.total_entradas)}
+                            </div>
+                            <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                {resumen.cantidad_entradas} transferencia(s) o cobro(s)
+                            </div>
+                        </div>
+
+                        <div className="card" style={{ padding: '14px 16px', borderLeft: '5px solid #DC2626', background: '#FFFFFF' }}>
+                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#B91C1C', textTransform: 'uppercase' }}>
+                                ⬆️ Salidas (Enviadas / Pagos)
+                            </div>
+                            <div className="mono" style={{ fontSize: 22, fontWeight: 900, color: '#B91C1C', marginTop: 4 }}>
+                                - {fmtMoney(resumen.total_salidas)}
+                            </div>
+                            <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                {resumen.cantidad_salidas} transferencia(s) o pago(s)
+                            </div>
+                        </div>
+
+                        <div className="card" style={{ padding: '14px 16px', borderLeft: `5px solid ${resumen.balance_neto >= 0 ? '#0284C7' : '#EA580C'}`, background: '#FFFFFF' }}>
+                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
+                                ⚖️ Neto en la ventana
+                            </div>
+                            <div className="mono" style={{ fontSize: 22, fontWeight: 900, color: resumen.balance_neto >= 0 ? '#0369A1' : '#C2410C', marginTop: 4 }}>
+                                {fmtMoney(resumen.balance_neto)}
+                            </div>
+                            <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                Diferencia entre entradas y salidas
+                            </div>
+                        </div>
+                    </div>
+
                     {/* BARRA DE FILTROS Y RESUMEN DE CANTIDAD */}
                     <div className="card card-pad" style={{ background: 'var(--color-surface)' }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
-                            <div style={{ flex: '1 1 260px', maxWidth: 480 }}>
+                            <div style={{ flex: '1 1 260px', maxWidth: 420 }}>
                                 <input
                                     type="text"
-                                    placeholder="🔍 Buscar por cliente / pagador, monto o N° de operación..."
+                                    placeholder="🔍 Buscar por titular, email, monto o N° de operación..."
                                     value={busqueda}
                                     onChange={(e) => setBusqueda(e.target.value)}
                                     style={{
@@ -163,6 +218,33 @@ export default function PagosMercadoPago() {
                             </div>
 
                             <div className="row gap-sm" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                                <div style={{ display: 'inline-flex', background: '#F1F5F9', padding: 3, borderRadius: 8, border: '1px solid var(--color-border)' }}>
+                                    {[
+                                        { id: 'todos', label: 'Todos' },
+                                        { id: 'entrada', label: `⬇️ Entradas (${resumen.cantidad_entradas})` },
+                                        { id: 'salida', label: `⬆️ Salidas (${resumen.cantidad_salidas})` }
+                                    ].map((opt) => (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            onClick={() => setFiltroTipo(opt.id)}
+                                            style={{
+                                                border: 'none',
+                                                borderRadius: 6,
+                                                padding: '6px 10px',
+                                                fontSize: 12.5,
+                                                fontWeight: 700,
+                                                cursor: 'pointer',
+                                                background: filtroTipo === opt.id ? '#FFFFFF' : 'transparent',
+                                                color: filtroTipo === opt.id ? '#0F172A' : '#64748B',
+                                                boxShadow: filtroTipo === opt.id ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
+                                            }}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    ))}
+                                </div>
+
                                 <select
                                     value={horas}
                                     onChange={(e) => setHoras(Number(e.target.value))}
@@ -191,7 +273,7 @@ export default function PagosMercadoPago() {
                                     color: '#0369A1',
                                     border: '1px solid #BAE6FD'
                                 }}>
-                                    {busqueda.trim()
+                                    {busqueda.trim() || filtroTipo !== 'todos'
                                         ? `${pagosFiltrados.length} de ${pagos.length} movimientos`
                                         : `${pagos.length} movimiento${pagos.length === 1 ? '' : 's'} en la ventana`}
                                 </span>
@@ -210,12 +292,12 @@ export default function PagosMercadoPago() {
                         <div className="card card-pad" style={{ textAlign: 'center', padding: '44px 20px' }}>
                             <div style={{ fontSize: 38, marginBottom: 8 }}>💳</div>
                             <p style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>
-                                No hay cobros acreditados que coincidan
+                                No hay movimientos que coincidan
                             </p>
                             <p className="muted text-sm" style={{ margin: 0 }}>
-                                {busqueda.trim()
-                                    ? 'Probá limpiando el filtro de búsqueda o ampliando el rango de horas.'
-                                    : `No se registraron cobros aprobados en las últimas ${horas} horas.`}
+                                {busqueda.trim() || filtroTipo !== 'todos'
+                                    ? 'Probá limpiando los filtros o ampliando el rango de horas.'
+                                    : `No se registraron movimientos aprobados en las últimas ${horas} horas.`}
                             </p>
                         </div>
                     ) : (
@@ -224,78 +306,102 @@ export default function PagosMercadoPago() {
                             gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))',
                             gap: 14
                         }}>
-                            {pagosFiltrados.map((p) => (
-                                <div
-                                    key={p.id}
-                                    className="card"
-                                    style={{
-                                        padding: '16px 18px',
-                                        borderLeft: `6px solid ${p.ya_conciliado ? '#059669' : '#009EE3'}`,
-                                        background: '#FFFFFF',
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        gap: 10
-                                    }}
-                                >
-                                    <div className="spread" style={{ alignItems: 'flex-start', gap: 10 }}>
-                                        <div>
-                                            <div className="mono" style={{ fontSize: 24, fontWeight: 900, color: '#047857', lineHeight: 1.15 }}>
-                                                {fmtMoney(p.monto)}
+                            {pagosFiltrados.map((p) => {
+                                const esSalida = p.tipo_movimiento === 'salida';
+                                return (
+                                    <div
+                                        key={p.id}
+                                        className="card"
+                                        style={{
+                                            padding: '16px 18px',
+                                            borderLeft: `6px solid ${esSalida ? '#DC2626' : (p.ya_conciliado ? '#059669' : '#009EE3')}`,
+                                            background: '#FFFFFF',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: 10
+                                        }}
+                                    >
+                                        <div className="spread" style={{ alignItems: 'flex-start', gap: 10 }}>
+                                            <div>
+                                                <div className="mono" style={{ fontSize: 24, fontWeight: 900, color: esSalida ? '#B91C1C' : '#047857', lineHeight: 1.15 }}>
+                                                    {esSalida ? `- ${fmtMoney(p.monto)}` : `+ ${fmtMoney(p.monto)}`}
+                                                </div>
+                                                <div className="mono text-xs muted" style={{ marginTop: 4, fontWeight: 600 }}>
+                                                    📅 {formatearFechaCorta(p.fecha_movimiento)} · 🕒 {p.hora_ar ? `${p.hora_ar} hs` : '—'}
+                                                </div>
                                             </div>
-                                            <div className="mono text-xs muted" style={{ marginTop: 4, fontWeight: 600 }}>
-                                                📅 {formatearFechaCorta(p.fecha_movimiento)} · 🕒 {p.hora_ar ? `${p.hora_ar} hs` : '—'}
-                                            </div>
-                                        </div>
 
-                                        <span style={{
-                                            padding: '4px 10px',
-                                            borderRadius: 8,
-                                            fontSize: 11.5,
-                                            fontWeight: 700,
-                                            background: p.ya_conciliado ? '#D1FAE5' : '#E0F2FE',
-                                            color: p.ya_conciliado ? '#065F46' : '#0369A1',
-                                            border: `1px solid ${p.ya_conciliado ? '#A7F3D0' : '#BAE6FD'}`,
-                                            whiteSpace: 'nowrap'
-                                        }}>
-                                            {p.ya_conciliado
-                                                ? `✓ Validado en sistema${p.conciliacion_remito_numero ? ` (${p.conciliacion_remito_numero})` : ''}`
-                                                : '● Acreditado en MP'}
-                                        </span>
-                                    </div>
-
-                                    <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: 10 }}>
-                                        <div style={{ fontSize: 15.5, fontWeight: 800, color: 'var(--color-text)', marginBottom: 4 }}>
-                                            👤 {p.titular}
-                                        </div>
-                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 4 }}>
-                                            <span style={{
-                                                background: '#F1F5F9',
-                                                color: '#334155',
-                                                fontSize: 11.5,
-                                                fontWeight: 700,
-                                                padding: '2px 8px',
-                                                borderRadius: 6
-                                            }}>
-                                                {p.medio_pago}
-                                            </span>
-                                            <span className="mono text-xs muted">
-                                                Op #{p.id}
-                                            </span>
-                                            {p.cuit && (
-                                                <span className="mono text-xs muted">
-                                                    · Doc: {p.cuit}
+                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                                                <span style={{
+                                                    padding: '3px 9px',
+                                                    borderRadius: 8,
+                                                    fontSize: 11,
+                                                    fontWeight: 800,
+                                                    background: esSalida ? '#FEE2E2' : '#DCFCE7',
+                                                    color: esSalida ? '#B91C1C' : '#166534',
+                                                    border: `1px solid ${esSalida ? '#FECACA' : '#86EFAC'}`,
+                                                    whiteSpace: 'nowrap'
+                                                }}>
+                                                    {esSalida ? '⬆️ SALIDA' : '⬇️ ENTRADA'}
                                                 </span>
+
+                                                <span style={{
+                                                    padding: '3px 9px',
+                                                    borderRadius: 8,
+                                                    fontSize: 11,
+                                                    fontWeight: 700,
+                                                    background: esSalida
+                                                        ? '#FEF2F2'
+                                                        : (p.ya_conciliado ? '#D1FAE5' : '#E0F2FE'),
+                                                    color: esSalida
+                                                        ? '#991B1B'
+                                                        : (p.ya_conciliado ? '#065F46' : '#0369A1'),
+                                                    border: `1px solid ${esSalida ? '#FECACA' : (p.ya_conciliado ? '#A7F3D0' : '#BAE6FD')}`,
+                                                    whiteSpace: 'nowrap'
+                                                }}>
+                                                    {esSalida
+                                                        ? '● Egreso / Pago enviado'
+                                                        : (p.ya_conciliado
+                                                            ? `✓ Validado${p.conciliacion_remito_numero ? ` (${p.conciliacion_remito_numero})` : ''}`
+                                                            : '● Ingreso acreditado')}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: 10 }}>
+                                            <div style={{ fontSize: 15.5, fontWeight: 800, color: 'var(--color-text)', marginBottom: 4 }}>
+                                                {esSalida ? '📤 ' : '👤 '}{p.titular}
+                                            </div>
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 4 }}>
+                                                <span style={{
+                                                    background: '#F1F5F9',
+                                                    color: '#334155',
+                                                    fontSize: 11.5,
+                                                    fontWeight: 700,
+                                                    padding: '2px 8px',
+                                                    borderRadius: 6
+                                                }}>
+                                                    {p.medio_pago}
+                                                </span>
+                                                <span className="mono text-xs muted">
+                                                    Op #{p.id}
+                                                </span>
+                                                {p.cuit && (
+                                                    <span className="mono text-xs muted">
+                                                        · Doc: {p.cuit}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {(p.descripcion || p.external_reference) && (
+                                                <div className="text-xs muted" style={{ wordBreak: 'break-word' }}>
+                                                    {p.descripcion}
+                                                    {p.external_reference && p.descripcion !== p.external_reference ? ` · Ref: ${p.external_reference}` : ''}
+                                                </div>
                                             )}
                                         </div>
-                                        {(p.descripcion || p.external_reference) && (
-                                            <div className="text-xs muted" style={{ wordBreak: 'break-word' }}>
-                                                {p.descripcion}
-                                                {p.external_reference && p.descripcion !== p.external_reference ? ` · Ref: ${p.external_reference}` : ''}
-                                            </div>
-                                        )}
                                     </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </>

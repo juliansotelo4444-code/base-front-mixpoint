@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import api from '../services/api';
 import { usePreferences } from '../context/PreferencesContext';
 import { IconClose } from './Icons';
 
@@ -19,6 +20,11 @@ const AVAILABLE_SHORTCUTS = [
 export default function PreferenciasModal({ isOpen, onClose }) {
     const { preferences, updatePreferences, toggleShortcut, isSaving } = usePreferences();
     const [guardadoMsg, setGuardadoMsg] = useState(false);
+    const [passActual, setPassActual] = useState('');
+    const [passNueva, setPassNueva] = useState('');
+    const [passConfirm, setPassConfirm] = useState('');
+    const [cambiandoPass, setCambiandoPass] = useState(false);
+    const [passFeedback, setPassFeedback] = useState(null);
 
     if (!isOpen) return null;
     if (typeof document === 'undefined') return null;
@@ -68,6 +74,43 @@ export default function PreferenciasModal({ isOpen, onClose }) {
     function showSavedFeedback() {
         setGuardadoMsg(true);
         setTimeout(() => setGuardadoMsg(false), 2000);
+    }
+
+    async function handleCambiarPassword(e) {
+        e.preventDefault();
+        setPassFeedback(null);
+
+        if (!passActual || !passNueva) {
+            setPassFeedback({ tipo: 'error', texto: 'Completá la contraseña actual y la nueva.' });
+            return;
+        }
+        if (passNueva.length < 6) {
+            setPassFeedback({ tipo: 'error', texto: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+            return;
+        }
+        if (passNueva !== passConfirm) {
+            setPassFeedback({ tipo: 'error', texto: 'Las contraseñas nuevas no coinciden.' });
+            return;
+        }
+
+        setCambiandoPass(true);
+        try {
+            const res = await api.put('/auth/cambiar-password', {
+                password_actual: passActual,
+                password_nueva: passNueva
+            });
+            setPassActual('');
+            setPassNueva('');
+            setPassConfirm('');
+            setPassFeedback({ tipo: 'ok', texto: res.mensaje || 'Contraseña actualizada correctamente.' });
+        } catch (err) {
+            setPassFeedback({
+                tipo: 'error',
+                texto: err.response?.data?.error || err.message || 'No se pudo actualizar la contraseña.'
+            });
+        } finally {
+            setCambiandoPass(false);
+        }
     }
 
     return createPortal(
@@ -498,6 +541,90 @@ export default function PreferenciasModal({ isOpen, onClose }) {
                                 </label>
                             ))}
                         </div>
+                    </div>
+
+                    {/* 7. Seguridad de tu cuenta - Cambiar contraseña */}
+                    <div style={{
+                        padding: '14px 16px',
+                        borderRadius: 10,
+                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                        background: 'rgba(255, 255, 255, 0.03)'
+                    }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5, color: '#F6EDCD', marginBottom: 4 }}>
+                            🔐 Seguridad de tu cuenta · Cambiar contraseña
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#CBD5E1', marginBottom: 12 }}>
+                            Actualizá tu clave personal de ingreso cuando quieras (mínimo 6 caracteres).
+                        </div>
+                        <form onSubmit={handleCambiarPassword} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            <input
+                                type="password"
+                                placeholder="Contraseña actual"
+                                value={passActual}
+                                onChange={(e) => setPassActual(e.target.value)}
+                                style={{
+                                    padding: '8px 10px',
+                                    borderRadius: 6,
+                                    border: '1px solid rgba(255, 255, 255, 0.18)',
+                                    background: '#0b0e14',
+                                    color: '#F5F1E3',
+                                    fontSize: 12.5
+                                }}
+                            />
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                                <input
+                                    type="password"
+                                    placeholder="Nueva contraseña (mín. 6)"
+                                    value={passNueva}
+                                    onChange={(e) => setPassNueva(e.target.value)}
+                                    style={{
+                                        padding: '8px 10px',
+                                        borderRadius: 6,
+                                        border: '1px solid rgba(255, 255, 255, 0.18)',
+                                        background: '#0b0e14',
+                                        color: '#F5F1E3',
+                                        fontSize: 12.5
+                                    }}
+                                />
+                                <input
+                                    type="password"
+                                    placeholder="Confirmar nueva"
+                                    value={passConfirm}
+                                    onChange={(e) => setPassConfirm(e.target.value)}
+                                    style={{
+                                        padding: '8px 10px',
+                                        borderRadius: 6,
+                                        border: '1px solid rgba(255, 255, 255, 0.18)',
+                                        background: '#0b0e14',
+                                        color: '#F5F1E3',
+                                        fontSize: 12.5
+                                    }}
+                                />
+                            </div>
+                            {passFeedback && (
+                                <div style={{
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    color: passFeedback.tipo === 'ok' ? '#34D399' : '#FCA5A5'
+                                }}>
+                                    {passFeedback.texto}
+                                </div>
+                            )}
+                            <div>
+                                <button
+                                    type="submit"
+                                    disabled={cambiandoPass}
+                                    className="btn btn-secondary btn-sm"
+                                    style={{
+                                        borderColor: 'rgba(201, 162, 39, 0.5)',
+                                        color: '#F6EDCD',
+                                        fontWeight: 700
+                                    }}
+                                >
+                                    {cambiandoPass ? 'Guardando...' : 'Actualizar contraseña'}
+                                </button>
+                            </div>
+                        </form>
                     </div>
 
                 </div>

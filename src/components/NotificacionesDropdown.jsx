@@ -1,12 +1,26 @@
 import { useState, useEffect, useRef } from 'react';
 import api from '../services/api';
-import { IconCampana, IconCheck, IconAlerta, IconClose } from './Icons';
+import { IconCampana, IconCheck, IconAlerta } from './Icons';
+import {
+    obtenerEstadoPush,
+    activarNotificacionesPush,
+    desactivarNotificacionesPush,
+    enviarNotificacionPrueba
+} from '../utils/pushNotifications';
 
 export default function NotificacionesDropdown() {
     const [abierto, setAbierto] = useState(false);
     const [notificaciones, setNotificaciones] = useState([]);
     const [noLeidas, setNoLeidas] = useState(0);
     const [cargando, setCargando] = useState(false);
+    const [pushEstado, setPushEstado] = useState({
+        compatible: false,
+        iosRequiereInstalacion: false,
+        permiso: 'default',
+        suscripto: false
+    });
+    const [pushProcesando, setPushProcesando] = useState(false);
+    const [pushMensaje, setPushMensaje] = useState('');
     const dropdownRef = useRef(null);
 
     async function cargarNotificaciones() {
@@ -19,11 +33,70 @@ export default function NotificacionesDropdown() {
         }
     }
 
+    async function sincronizarEstadoPush() {
+        const estado = await obtenerEstadoPush();
+        setPushEstado(estado);
+    }
+
     useEffect(() => {
         cargarNotificaciones();
+        sincronizarEstadoPush();
         const interval = setInterval(cargarNotificaciones, 30000); // Polling cada 30s
         return () => clearInterval(interval);
     }, []);
+
+    useEffect(() => {
+        if (abierto) {
+            sincronizarEstadoPush();
+        }
+    }, [abierto]);
+
+    async function handleActivarPush() {
+        setPushProcesando(true);
+        setPushMensaje('');
+        try {
+            await activarNotificacionesPush();
+            await sincronizarEstadoPush();
+            await enviarNotificacionPrueba().catch(() => {});
+            setPushMensaje('¡Listo! Ya te van a llegar las alertas a este dispositivo.');
+        } catch (err) {
+            setPushMensaje(err.response?.data?.error || err.message || 'No se pudieron activar las notificaciones.');
+            await sincronizarEstadoPush();
+        } finally {
+            setPushProcesando(false);
+        }
+    }
+
+    async function handleProbarPush() {
+        setPushProcesando(true);
+        setPushMensaje('');
+        try {
+            const res = await enviarNotificacionPrueba();
+            setPushMensaje(
+                res.enviadas > 0
+                    ? `Alerta de prueba enviada (${res.enviadas} dispositivo/s).`
+                    : 'No se encontró ninguna suscripción activa para este celular.'
+            );
+        } catch (err) {
+            setPushMensaje(err.response?.data?.error || err.message || 'Error enviando prueba.');
+        } finally {
+            setPushProcesando(false);
+        }
+    }
+
+    async function handleDesactivarPush() {
+        setPushProcesando(true);
+        setPushMensaje('');
+        try {
+            await desactivarNotificacionesPush();
+            await sincronizarEstadoPush();
+            setPushMensaje('Alertas desactivadas en este celular.');
+        } catch (err) {
+            setPushMensaje(err.response?.data?.error || err.message || 'No se pudo desactivar.');
+        } finally {
+            setPushProcesando(false);
+        }
+    }
 
     useEffect(() => {
         function handleClickAfuera(e) {
@@ -133,7 +206,8 @@ export default function NotificacionesDropdown() {
                     right: 0,
                     marginTop: 8,
                     width: 340,
-                    maxHeight: 460,
+                    maxWidth: 'calc(100vw - 24px)',
+                    maxHeight: 520,
                     background: '#191E2D',
                     border: '1px solid rgba(255, 255, 255, 0.1)',
                     borderRadius: 12,
@@ -181,6 +255,97 @@ export default function NotificacionesDropdown() {
                             >
                                 Marcar todas
                             </button>
+                        )}
+                    </div>
+
+                    {/* Bloque Push Móvil / Celular */}
+                    <div style={{
+                        padding: '10px 14px',
+                        borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                        background: '#0f1420',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6
+                    }}>
+                        {pushEstado.iosRequiereInstalacion ? (
+                            <div style={{ fontSize: 11.5, color: '#fbbf24', lineHeight: 1.4 }}>
+                                📲 <strong>En iPhone:</strong> tocá <em>Compartir → Agregar a pantalla de inicio</em> y abrí Mix Point desde ese ícono para recibir notificaciones en el celular.
+                            </div>
+                        ) : !pushEstado.compatible ? (
+                            <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                                📵 Este navegador no soporta alertas push en segundo plano.
+                            </div>
+                        ) : pushEstado.permiso === 'denied' ? (
+                            <div style={{ fontSize: 11.5, color: '#fca5a5', lineHeight: 1.4 }}>
+                                🔕 Permiso bloqueado en este dispositivo. Habilitá las notificaciones en la configuración del navegador (icono de candado junto a la URL).
+                            </div>
+                        ) : pushEstado.suscripto ? (
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#34d399' }}>
+                                    📲 Alertas en celular activas
+                                </span>
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                    <button
+                                        type="button"
+                                        disabled={pushProcesando}
+                                        onClick={handleProbarPush}
+                                        style={{
+                                            background: 'rgba(59, 130, 246, 0.2)',
+                                            border: '1px solid rgba(59, 130, 246, 0.45)',
+                                            color: '#93c5fd',
+                                            borderRadius: 6,
+                                            padding: '3px 8px',
+                                            fontSize: 11,
+                                            fontWeight: 700,
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        {pushProcesando ? '...' : 'Probar'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={pushProcesando}
+                                        onClick={handleDesactivarPush}
+                                        style={{
+                                            background: 'rgba(239, 68, 68, 0.15)',
+                                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                                            color: '#fca5a5',
+                                            borderRadius: 6,
+                                            padding: '3px 8px',
+                                            fontSize: 11,
+                                            fontWeight: 600,
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        Desactivar
+                                    </button>
+                                </div>
+                            </div>
+                        ) : (
+                            <button
+                                type="button"
+                                disabled={pushProcesando}
+                                onClick={handleActivarPush}
+                                style={{
+                                    width: '100%',
+                                    background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                                    border: 'none',
+                                    color: '#ffffff',
+                                    borderRadius: 8,
+                                    padding: '7px 12px',
+                                    fontSize: 12,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    opacity: pushProcesando ? 0.7 : 1
+                                }}
+                            >
+                                {pushProcesando ? 'Activando...' : '📲 Activar alertas en este celular'}
+                            </button>
+                        )}
+                        {pushMensaje && (
+                            <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.35 }}>
+                                {pushMensaje}
+                            </div>
                         )}
                     </div>
 

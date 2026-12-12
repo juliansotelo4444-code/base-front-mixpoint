@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import Modal from '../components/Modal';
 import ImageFinderModal from '../components/ImageFinderModal';
 import AjusteMasivoPreciosModal from '../components/AjusteMasivoPreciosModal';
+import SugeridorComprasModal from '../components/SugeridorComprasModal';
 import VoiceSearchButton from '../components/VoiceSearchButton';
 import { IconPlus, IconBuscar, IconEditar } from '../components/Icons';
 import { obtenerImagenProducto } from '../utils/imagenProducto';
@@ -65,6 +66,7 @@ export default function Productos() {
     const { usuario } = useAuth();
     const [productos, setProductos] = useState([]);
     const [ajusteMasivoOpen, setAjusteMasivoOpen] = useState(false);
+    const [sugeridorOpen, setSugeridorOpen] = useState(false);
     const [categorias, setCategorias] = useState([]);
     const [q, setQ] = useState('');
     const [categoriaFiltro, setCategoriaFiltro] = useState('');
@@ -347,14 +349,24 @@ export default function Productos() {
                 </div>
                 <div className="row gap-sm" style={{ flexWrap: 'wrap' }}>
                     {['admin', 'administracion'].includes(usuario?.rol) && (
-                        <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => setAjusteMasivoOpen(true)}
-                            style={{ fontSize: 13.5, fontWeight: 700, borderColor: 'var(--color-primary)', color: 'var(--color-primary-dark)' }}
-                        >
-                            📈 Ajuste Masivo %
-                        </button>
+                        <>
+                            <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setSugeridorOpen(true)}
+                                style={{ fontSize: 13.5, fontWeight: 700, borderColor: '#059669', color: '#047857' }}
+                            >
+                                🛒 Sugeridor de Compras
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setAjusteMasivoOpen(true)}
+                                style={{ fontSize: 13.5, fontWeight: 700, borderColor: 'var(--color-primary)', color: 'var(--color-primary-dark)' }}
+                            >
+                                📈 Ajuste Masivo %
+                            </button>
+                        </>
                     )}
                     <button className="btn btn-primary" onClick={abrirNuevo} style={{ fontSize: 14 }}>
                         <IconPlus /> Nuevo producto
@@ -1140,6 +1152,13 @@ export default function Productos() {
                     onAplicado={() => {
                         cargar();
                     }}
+                />
+            )}
+
+            {/* MODAL SUGERIDOR INTELIGENTE DE COMPRAS */}
+            {sugeridorOpen && (
+                <SugeridorComprasModal
+                    onClose={() => setSugeridorOpen(false)}
                 />
             )}
         </div>

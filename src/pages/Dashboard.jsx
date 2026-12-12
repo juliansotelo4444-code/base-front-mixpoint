@@ -378,6 +378,15 @@ export default function Dashboard() {
                         isTactical={isTactical}
                     />
                 )}
+                {metricsConfig.ventas && (
+                    <StatCard
+                        label="Deuda en la Calle"
+                        value={fmtMoney(resumen.deuda_calle?.total || 0)}
+                        sub={`${resumen.deuda_calle?.clientes_con_deuda || 0} clientes con saldo pendiente`}
+                        accent={(resumen.deuda_calle?.total || 0) > 0 ? 'warning' : 'success'}
+                        isTactical={isTactical}
+                    />
+                )}
             </div>
 
             {/* CONTENIDO SEGÚN VISTA: EJECUTIVA VS OPERATIVA */}

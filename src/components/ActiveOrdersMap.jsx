@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Tooltip, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Tooltip, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import client from '../api/client';
@@ -8,7 +8,10 @@ import {
     UNASSIGNED_COLOR,
     getDriverColor,
     esPedidoFragil,
-    getEstadoLogisticoLabel
+    getEstadoLogisticoLabel,
+    ordenarParadasDesdeDeposito,
+    extraerLocalidadDeDireccion,
+    aplicarJitterCoordenadasDuplicadas
 } from '../utils/geocoding';
 
 const ESTADOS_ACTIVOS = ['pendiente', 'en_preparacion', 'esperando_pago', 'en_camino'];
@@ -87,8 +90,15 @@ function createOrderPinIcon(remito, colorInfo, isDraggable) {
     });
 }
 
-function MapViewportController({ fitTrigger, targetPoints, centerDepositTrigger }) {
+function MapViewportController({ fitTrigger, targetPoints, centerDepositTrigger, height }) {
     const map = useMap();
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            map.invalidateSize();
+        }, 150);
+        return () => clearTimeout(timer);
+    }, [map, height]);
 
     useEffect(() => {
         if (!fitTrigger) return;
@@ -117,13 +127,20 @@ function OrderMarker({
     guardandoId,
     onToggleDraggable,
     onAssignDriver,
-    onSaveCoords
+    onSaveCoords,
+    onRegeocodificar,
+    onVerRemito
 }) {
     const markerRef = useRef(null);
     const estInfo = getEstadoLogisticoLabel(pedido.estado);
     const bultos = Math.max(1, Number(pedido.bultos) || 1);
     const fragil = esPedidoFragil(pedido);
     const dirMostrar = pedido.direccion_entrega || pedido.cliente_direccion || 'Sin dirección cargada';
+    const [editandoDir, setEditandoDir] = useState(false);
+    const [dirDraft, setDirDraft] = useState(pedido.direccion_entrega || pedido.cliente_direccion || '');
+
+    const posLat = Number(pedido._displayLat ?? pedido.lat);
+    const posLng = Number(pedido._displayLng ?? pedido.lng);
 
     const icon = useMemo(
         () => createOrderPinIcon(pedido, colorInfo, isDraggable),
@@ -143,10 +160,26 @@ function OrderMarker({
         [pedido, onSaveCoords]
     );
 
+    const handleToggleEditDir = () => {
+        if (!editandoDir) {
+            setDirDraft(pedido.direccion_entrega || pedido.cliente_direccion || '');
+        }
+        setEditandoDir((v) => !v);
+    };
+
+    const handleSubmitDir = async (e) => {
+        e.preventDefault();
+        if (!dirDraft.trim() || !onRegeocodificar) return;
+        const ok = await onRegeocodificar(pedido, dirDraft.trim());
+        if (ok) {
+            setEditandoDir(false);
+        }
+    };
+
     return (
         <Marker
             ref={markerRef}
-            position={[Number(pedido.lat), Number(pedido.lng)]}
+            position={[posLat, posLng]}
             icon={icon}
             draggable={isDraggable}
             eventHandlers={eventHandlers}
@@ -168,7 +201,7 @@ function OrderMarker({
                 )}
             </Tooltip>
 
-            <Popup minWidth={270} maxWidth={320}>
+            <Popup minWidth={270} maxWidth={330}>
                 <div style={{ fontFamily: 'Poppins, system-ui, sans-serif', fontSize: 12.5, lineHeight: 1.4 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
                         <span style={{ fontWeight: 900, fontSize: 14, color: '#1A382B', fontFamily: 'IBM Plex Mono, monospace' }}>
@@ -192,8 +225,86 @@ function OrderMarker({
                     </div>
 
                     <div style={{ color: '#475569', fontSize: 12, marginBottom: 6 }}>
-                        📍 <strong>{dirMostrar}</strong>
-                        {pedido.cliente_localidad ? ` · ${pedido.cliente_localidad}` : ''}
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                            <span>
+                                📍 <strong>{dirMostrar}</strong>
+                                {pedido.cliente_localidad ? ` · ${pedido.cliente_localidad}` : ''}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={handleToggleEditDir}
+                                title="Corregir dirección y volver a ubicar"
+                                style={{
+                                    flexShrink: 0,
+                                    padding: '2px 6px',
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    borderRadius: 5,
+                                    border: '1px solid #CBD5E1',
+                                    background: editandoDir ? '#EFF6FF' : '#F8FAFC',
+                                    color: '#1E293B',
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                ✏️
+                            </button>
+                        </div>
+
+                        {editandoDir && (
+                            <form onSubmit={handleSubmitDir} style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                <input
+                                    type="text"
+                                    value={dirDraft}
+                                    onChange={(e) => setDirDraft(e.target.value)}
+                                    placeholder="Calle Altura, Localidad"
+                                    style={{
+                                        width: '100%',
+                                        padding: '5px 7px',
+                                        fontSize: 12,
+                                        borderRadius: 6,
+                                        border: '1.5px solid #93C5FD',
+                                        background: '#FFFFFF',
+                                        color: '#0F172A',
+                                        boxSizing: 'border-box'
+                                    }}
+                                />
+                                <div style={{ display: 'flex', gap: 5 }}>
+                                    <button
+                                        type="submit"
+                                        disabled={guardandoId === pedido.id || !dirDraft.trim()}
+                                        style={{
+                                            flex: 1,
+                                            padding: '5px 8px',
+                                            fontSize: 11.5,
+                                            fontWeight: 700,
+                                            borderRadius: 6,
+                                            border: '1px solid #1D4ED8',
+                                            background: '#2563EB',
+                                            color: '#FFFFFF',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        {guardandoId === pedido.id ? '⏳ Buscando...' : '🔍 Buscar y ubicar'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setEditandoDir(false)}
+                                        style={{
+                                            padding: '5px 8px',
+                                            fontSize: 11.5,
+                                            fontWeight: 700,
+                                            borderRadius: 6,
+                                            border: '1px solid #CBD5E1',
+                                            background: '#FFFFFF',
+                                            color: '#475569',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        ✕
+                                    </button>
+                                </div>
+                            </form>
+                        )}
                     </div>
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 10 }}>
@@ -277,7 +388,12 @@ function OrderMarker({
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <button
                             type="button"
-                            onClick={() => onToggleDraggable(pedido.id)}
+                            onClick={() => {
+                                if (!isDraggable) {
+                                    markerRef.current?.closePopup();
+                                }
+                                onToggleDraggable(pedido.id);
+                            }}
                             style={{
                                 flex: 1,
                                 padding: '6px 8px',
@@ -310,6 +426,25 @@ function OrderMarker({
                         >
                             🗺️ Maps
                         </a>
+
+                        {onVerRemito && (
+                            <button
+                                type="button"
+                                onClick={() => onVerRemito(pedido)}
+                                style={{
+                                    padding: '6px 10px',
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    borderRadius: 6,
+                                    cursor: 'pointer',
+                                    border: '1px solid #1A382B',
+                                    background: '#1A382B',
+                                    color: '#FFFFFF'
+                                }}
+                            >
+                                📄 Remito
+                            </button>
+                        )}
                     </div>
                 </div>
             </Popup>
@@ -323,6 +458,7 @@ export default function ActiveOrdersMap({
     selectedDriverFilter,
     onSelectDriverFilter,
     onOrdersChange,
+    onVerRemito,
     height = 520
 }) {
     const [remitosLocal, setRemitosLocal] = useState([]);
@@ -336,6 +472,11 @@ export default function ActiveOrdersMap({
     const [mostrarSinCoords, setMostrarSinCoords] = useState(false);
     const [fitTrigger, setFitTrigger] = useState(0);
     const [centerDepositTrigger, setCenterDepositTrigger] = useState(0);
+    const [trazarRutaOverride, setTrazarRutaOverride] = useState(null);
+    const [zonaSeleccionada, setZonaSeleccionada] = useState('');
+    const [repartidorZona, setRepartidorZona] = useState('');
+    const [asignandoZona, setAsignandoZona] = useState(false);
+    const [unlocatedEdits, setUnlocatedEdits] = useState({});
 
     const filtroActivo = selectedDriverFilter !== undefined ? selectedDriverFilter : filtroLocal;
     const setFiltroActivo = (val) => {
@@ -402,6 +543,11 @@ export default function ActiveOrdersMap({
         return pedidosConCoords.filter((r) => Number(r.repartidor_asignado_id) === idNum);
     }, [pedidosConCoords, filtroActivo]);
 
+    const pedidosVisiblesConJitter = useMemo(
+        () => aplicarJitterCoordenadasDuplicadas(pedidosVisibles),
+        [pedidosVisibles]
+    );
+
     // Estadísticas por usuario para la leyenda (sobre todos los pedidos activos)
     const leyendaResumen = useMemo(() => {
         const sinAsignarPedidos = pedidosActivos.filter((r) => !r.repartidor_asignado_id);
@@ -433,6 +579,66 @@ export default function ActiveOrdersMap({
         () => pedidosVisibles.map((p) => [Number(p.lat), Number(p.lng)]),
         [pedidosVisibles]
     );
+
+    const rutaTrazadaActiva = trazarRutaOverride !== null
+        ? trazarRutaOverride
+        : (Boolean(filtroActivo) && filtroActivo !== 'todos' && filtroActivo !== 'sin_asignar');
+
+    const { polylinePositions, distanciaRutaKm } = useMemo(() => {
+        if (!rutaTrazadaActiva || pedidosVisibles.length === 0) {
+            return { polylinePositions: [], distanciaKm: 0, distanciaRutaKm: 0 };
+        }
+        const { ordenados, distanciaKm } = ordenarParadasDesdeDeposito(pedidosVisibles);
+        if (ordenados.length === 0) {
+            return { polylinePositions: [], distanciaRutaKm: 0 };
+        }
+        return {
+            polylinePositions: [
+                [DEPOSITO_MIXPOINT.lat, DEPOSITO_MIXPOINT.lng],
+                ...ordenados.map((p) => [p.lat, p.lng])
+            ],
+            distanciaRutaKm: distanciaKm
+        };
+    }, [rutaTrazadaActiva, pedidosVisibles]);
+
+    const localidadesDisponibles = useMemo(() => {
+        const conteo = new Map();
+        for (const p of pedidosActivos) {
+            const loc = extraerLocalidadDeDireccion(p.direccion_entrega || p.cliente_direccion, p.cliente_localidad);
+            if (!loc) continue;
+            conteo.set(loc, (conteo.get(loc) || 0) + 1);
+        }
+        return Array.from(conteo.entries())
+            .map(([nombre, cantidad]) => ({ nombre, cantidad }))
+            .sort((a, b) => b.cantidad - a.cantidad || a.nombre.localeCompare(b.nombre));
+    }, [pedidosActivos]);
+
+    const handleAsignarZona = async () => {
+        if (!zonaSeleccionada || asignandoZona) return;
+        const idsZona = pedidosActivos
+            .filter((p) => extraerLocalidadDeDireccion(p.direccion_entrega || p.cliente_direccion, p.cliente_localidad).toLowerCase() === zonaSeleccionada.toLowerCase())
+            .map((p) => p.id);
+
+        if (idsZona.length === 0) return;
+        setAsignandoZona(true);
+        try {
+            const driverVal = repartidorZona === '' ? null : Number(repartidorZona);
+            const { data } = await client.post('/remitos/asignar-lote-repartidor', {
+                remito_ids: idsZona,
+                repartidor_asignado_id: driverVal
+            });
+            await cargarDatosInternos();
+            if (onOrdersChange) onOrdersChange({ type: 'lote_zona', result: data });
+            mostrarAviso(
+                `📍 Zona "${zonaSeleccionada}": ${data.actualizados} pedido(s) asignados a ${data.repartidor_nombre || 'Sin asignar'}`,
+                'success'
+            );
+        } catch (err) {
+            mostrarAviso(err.response?.data?.error || 'No se pudo asignar la zona.', 'error');
+        } finally {
+            setAsignandoZona(false);
+        }
+    };
 
     // Asignar repartidor en tiempo real
     const handleAssignDriver = useCallback(async (pedido, nuevoRepartidorId) => {
@@ -496,13 +702,69 @@ export default function ActiveOrdersMap({
         mostrarAviso(`📌 Pin de ${pedido.numero} colocado en Ituzaingó. Arrastralo a la dirección exacta y soltá.`, 'info');
     }, [handleSaveCoords, mostrarAviso]);
 
-    // Geocodificar pedidos pendientes vía Nominatim (1 req/seg en backend)
+    // Editar dirección y re-geocodificar al instante con motor Argentina v2
+    const handleRegeocodificarPedido = useCallback(async (pedido, nuevaDireccion, nuevaLocalidad) => {
+        const dirTrim = String(nuevaDireccion ?? (pedido.direccion_entrega || pedido.cliente_direccion || '')).trim();
+        if (!dirTrim) {
+            mostrarAviso('Escribí una dirección válida antes de buscar.', 'error');
+            return false;
+        }
+        const locExtraida = extraerLocalidadDeDireccion(dirTrim, '');
+        const locEnviar = nuevaLocalidad !== undefined
+            ? String(nuevaLocalidad || '').trim()
+            : (locExtraida || String(pedido.cliente_localidad || '').trim());
+
+        setGuardandoId(pedido.id);
+        try {
+            const { data } = await client.post(`/remitos/${pedido.id}/geocodificar`, {
+                direccion_entrega: dirTrim,
+                localidad: locEnviar,
+                actualizar_cliente: true
+            });
+
+            const remitoActualizado = {
+                ...pedido,
+                direccion_entrega: data.direccion_entrega ?? dirTrim,
+                cliente_localidad: data.cliente_localidad ?? (locEnviar || pedido.cliente_localidad),
+                ...(data.ok ? { lat: data.lat, lng: data.lng } : {})
+            };
+
+            if (!remitosProp) {
+                setRemitosLocal((prev) =>
+                    prev.map((r) => (r.id === pedido.id ? { ...r, ...remitoActualizado } : r))
+                );
+            }
+            if (onOrdersChange) {
+                onOrdersChange({ type: 'ubicacion', remito: remitoActualizado });
+            }
+
+            if (data.ok) {
+                const precLabel = data.precision === 'exacta' ? 'ubicación exacta' : 'centro de localidad';
+                mostrarAviso(`📍 ${pedido.numero} ubicado (${precLabel}${data.fuente ? ` · ${data.fuente}` : ''}).`, 'success');
+                setFitTrigger((n) => n + 1);
+                return true;
+            }
+
+            mostrarAviso(
+                data.motivo || 'Dirección guardada, pero no se encontró en el mapa. Podés usar 📌 Ubicar para arrastrar el pin.',
+                'info'
+            );
+            return false;
+        } catch (err) {
+            mostrarAviso(err.response?.data?.error || 'No se pudo geocodificar la dirección.', 'error');
+            return false;
+        } finally {
+            setGuardandoId(null);
+        }
+    }, [remitosProp, onOrdersChange, mostrarAviso]);
+
+    // Geocodificar pedidos pendientes vía motor Argentina v2 (Georef + Photon + Nominatim)
     const handleGeocodificarPendientes = async () => {
         if (geocodificando) return;
         setGeocodificando(true);
-        mostrarAviso('🌍 Geocodificando direcciones pendientes en OpenStreetMap (1 pedido/seg)...', 'info');
+        mostrarAviso('🌍 Geocodificando direcciones pendientes con motor Argentina (Georef + Photon + OSM)...', 'info');
         try {
-            const { data } = await client.post('/remitos/geocodificar-pendientes', { limite: 25 });
+            const { data } = await client.post('/remitos/geocodificar-pendientes', { limite: 50 });
             await cargarDatosInternos();
             if (onOrdersChange) onOrdersChange({ type: 'geocodificar', result: data });
             if (data.geocodificados > 0) {
@@ -555,6 +817,28 @@ export default function ActiveOrdersMap({
                                 {mostrarSinCoords ? 'Ocultar lista' : `Sin ubicar (${pedidosSinCoords.length})`}
                             </button>
                         </>
+                    )}
+                    <button
+                        type="button"
+                        className={`btn btn-sm ${rutaTrazadaActiva ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setTrazarRutaOverride(!rutaTrazadaActiva)}
+                        title="Dibujar recorrido sugerido desde Depósito Mix Point"
+                        style={{ fontWeight: 700 }}
+                    >
+                        🛣️ {rutaTrazadaActiva ? 'Ocultar recorrido' : 'Trazar recorrido'}
+                    </button>
+                    {rutaTrazadaActiva && distanciaRutaKm > 0 && (
+                        <span style={{
+                            fontSize: 12,
+                            fontWeight: 800,
+                            background: '#EFF6FF',
+                            color: '#1D4ED8',
+                            border: '1px solid #BFDBFE',
+                            padding: '4px 10px',
+                            borderRadius: 999
+                        }}>
+                            📏 ~{distanciaRutaKm} km estimados
+                        </span>
                     )}
                     <button
                         type="button"
@@ -693,6 +977,56 @@ export default function ActiveOrdersMap({
                 })}
             </div>
 
+            {/* ASIGNACIÓN RÁPIDA EN LOTE POR LOCALIDAD / ZONA */}
+            {localidadesDisponibles.length > 0 && (
+                <div style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    alignItems: 'center',
+                    padding: '8px 12px',
+                    background: '#FFFFFF',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: 10,
+                    marginBottom: 12
+                }}>
+                    <span style={{ fontSize: 12, fontWeight: 800, color: '#1A382B' }}>📍 Asignar zona:</span>
+                    <select
+                        value={zonaSeleccionada}
+                        onChange={(e) => setZonaSeleccionada(e.target.value)}
+                        style={{ padding: '5px 8px', fontSize: 12.5, borderRadius: 6, border: '1px solid #CBD5E1', minWidth: 165 }}
+                    >
+                        <option value="">Elegir localidad…</option>
+                        {localidadesDisponibles.map((l) => (
+                            <option key={l.nombre} value={l.nombre}>
+                                {l.nombre} ({l.cantidad})
+                            </option>
+                        ))}
+                    </select>
+                    <select
+                        value={repartidorZona}
+                        onChange={(e) => setRepartidorZona(e.target.value)}
+                        style={{ padding: '5px 8px', fontSize: 12.5, borderRadius: 6, border: '1px solid #CBD5E1', minWidth: 160 }}
+                    >
+                        <option value="">🟡 Sin asignar</option>
+                        {usuarios.map((u) => (
+                            <option key={u.id} value={u.id}>
+                                {u.nombre} ({u.rol})
+                            </option>
+                        ))}
+                    </select>
+                    <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={!zonaSeleccionada || asignandoZona}
+                        onClick={handleAsignarZona}
+                        style={{ fontWeight: 700, fontSize: 12 }}
+                    >
+                        {asignandoZona ? 'Asignando...' : 'Asignar zona'}
+                    </button>
+                </div>
+            )}
+
             {/* BANDEJA OPCIONAL DE PEDIDOS SIN COORDENADAS */}
             {mostrarSinCoords && pedidosSinCoords.length > 0 && (
                 <div style={{
@@ -703,42 +1037,81 @@ export default function ActiveOrdersMap({
                     borderRadius: 10
                 }}>
                     <div style={{ fontSize: 12.5, fontWeight: 800, color: '#92400E', marginBottom: 8 }}>
-                        ⚠️ Pedidos activos sin coordenadas ({pedidosSinCoords.length}) — podés geocodificarlos o ubicarlos manualmente:
+                        ⚠️ Pedidos activos sin coordenadas ({pedidosSinCoords.length}) — corregí la dirección para buscar o ubicalos manualmente:
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8 }}>
-                        {pedidosSinCoords.map((p) => (
-                            <div
-                                key={p.id}
-                                style={{
-                                    background: '#FFFFFF',
-                                    border: '1px solid #FDE68A',
-                                    borderRadius: 8,
-                                    padding: '8px 10px',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    gap: 8
-                                }}
-                            >
-                                <div style={{ minWidth: 0 }}>
-                                    <div style={{ fontSize: 12, fontWeight: 800, color: '#1E293B' }}>
-                                        {p.numero} · {p.cliente_nombre}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 8 }}>
+                        {pedidosSinCoords.map((p) => {
+                            const dirActual = p.direccion_entrega || p.cliente_direccion || '';
+                            const valorInput = unlocatedEdits[p.id] ?? dirActual;
+                            return (
+                                <div
+                                    key={p.id}
+                                    style={{
+                                        background: '#FFFFFF',
+                                        border: '1px solid #FDE68A',
+                                        borderRadius: 8,
+                                        padding: '8px 10px',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: 6
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                        <div style={{ fontSize: 12, fontWeight: 800, color: '#1E293B', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            {p.numero} · {p.cliente_nombre}
+                                        </div>
+                                        {p.cliente_localidad && (
+                                            <span style={{ fontSize: 10.5, fontWeight: 700, color: '#64748B', flexShrink: 0 }}>
+                                                {p.cliente_localidad}
+                                            </span>
+                                        )}
                                     </div>
-                                    <div style={{ fontSize: 11, color: '#64748B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {p.direccion_entrega || p.cliente_direccion || 'Sin dirección'}{p.cliente_localidad ? ` (${p.cliente_localidad})` : ''}
+                                    <input
+                                        type="text"
+                                        value={valorInput}
+                                        placeholder="Calle Altura, Localidad"
+                                        onChange={(e) => setUnlocatedEdits((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                                        style={{
+                                            width: '100%',
+                                            padding: '5px 8px',
+                                            fontSize: 12,
+                                            borderRadius: 6,
+                                            border: '1px solid #CBD5E1',
+                                            boxSizing: 'border-box'
+                                        }}
+                                    />
+                                    <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                                        <button
+                                            type="button"
+                                            className="btn btn-primary btn-xs"
+                                            disabled={guardandoId === p.id || !valorInput.trim()}
+                                            onClick={async () => {
+                                                const ok = await handleRegeocodificarPedido(p, valorInput);
+                                                if (ok) {
+                                                    setUnlocatedEdits((prev) => {
+                                                        const copy = { ...prev };
+                                                        delete copy[p.id];
+                                                        return copy;
+                                                    });
+                                                }
+                                            }}
+                                            style={{ fontSize: 11, fontWeight: 700 }}
+                                        >
+                                            {guardandoId === p.id ? '⏳...' : '🔍 Buscar'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn btn-secondary btn-xs"
+                                            onClick={() => handleUbicarManualmente(p)}
+                                            disabled={guardandoId === p.id}
+                                            style={{ whiteSpace: 'nowrap', fontSize: 11, fontWeight: 700 }}
+                                        >
+                                            📌 Ubicar
+                                        </button>
                                     </div>
                                 </div>
-                                <button
-                                    type="button"
-                                    className="btn btn-secondary btn-xs"
-                                    onClick={() => handleUbicarManualmente(p)}
-                                    disabled={guardandoId === p.id}
-                                    style={{ whiteSpace: 'nowrap', fontSize: 11, fontWeight: 700 }}
-                                >
-                                    📌 Ubicar
-                                </button>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 </div>
             )}
@@ -800,6 +1173,7 @@ export default function ActiveOrdersMap({
                             fitTrigger={fitTrigger}
                             targetPoints={targetPoints}
                             centerDepositTrigger={centerDepositTrigger}
+                            height={height}
                         />
 
                         {/* MARCADOR FIJO DEL DEPÓSITO MIX POINT (ITUZAINGÓ) */}
@@ -823,10 +1197,23 @@ export default function ActiveOrdersMap({
                             </Popup>
                         </Marker>
 
+                        {/* RUTA SUGERIDA TRAZADA DESDE DEPÓSITO */}
+                        {polylinePositions.length >= 2 && (
+                            <Polyline
+                                positions={polylinePositions}
+                                pathOptions={{
+                                    color: '#1A73E8',
+                                    weight: 4,
+                                    opacity: 0.85,
+                                    dashArray: '8 6'
+                                }}
+                            />
+                        )}
+
                         {/* MARCADORES DE PEDIDOS ACTIVOS */}
-                        {pedidosVisibles.map((pedido) => (
+                        {pedidosVisiblesConJitter.map((pedido) => (
                             <OrderMarker
-                                key={`${pedido.id}-${pedido.repartidor_asignado_id ?? 'none'}`}
+                                key={pedido.id}
                                 pedido={pedido}
                                 colorInfo={getDriverColor(pedido.repartidor_asignado_id, usuarios)}
                                 usuarios={usuarios}
@@ -835,6 +1222,8 @@ export default function ActiveOrdersMap({
                                 onToggleDraggable={(id) => setDraggableId((prev) => (prev === id ? null : id))}
                                 onAssignDriver={handleAssignDriver}
                                 onSaveCoords={handleSaveCoords}
+                                onRegeocodificar={handleRegeocodificarPedido}
+                                onVerRemito={onVerRemito}
                             />
                         ))}
                     </MapContainer>

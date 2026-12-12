@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
@@ -602,6 +603,14 @@ export default function Remitos() {
                             )}
                         </>
                     )}
+                    <Link
+                        to="/mi-ruta"
+                        className="btn btn-secondary"
+                        style={{ fontWeight: 700, textDecoration: 'none' }}
+                        title="Ir a Mi Ruta de Reparto y Mapa Interactivo"
+                    >
+                        🚚 Mi Ruta / Mapa
+                    </Link>
                     <button
                         type="button"
                         className="btn"
@@ -1592,6 +1601,47 @@ export default function Remitos() {
                                         </option>
                                     ))}
                                 </select>
+                                {(() => {
+                                    const clienteSel = clientes.find(x => x.id === Number(clienteId));
+                                    if (!clienteSel) return null;
+                                    const saldoActual = Number(clienteSel.saldo_cuenta) || 0;
+                                    const limite = Number(clienteSel.limite_credito) || 0;
+                                    const superaLimite = limite > 0 && (saldoActual + totalFinal) > limite;
+                                    if (superaLimite) {
+                                        return (
+                                            <div style={{
+                                                marginTop: 6,
+                                                padding: '6px 10px',
+                                                borderRadius: 6,
+                                                background: '#FEF2F2',
+                                                border: '1px solid #FECACA',
+                                                color: '#B91C1C',
+                                                fontSize: 12,
+                                                fontWeight: 700
+                                            }}>
+                                                ⚠️ Límite de crédito superado: saldo actual ({fmtMoney(saldoActual)}) + este pedido supera el máximo de {fmtMoney(limite)}.
+                                            </div>
+                                        );
+                                    }
+                                    if (saldoActual > 0) {
+                                        return (
+                                            <div style={{
+                                                marginTop: 6,
+                                                padding: '6px 10px',
+                                                borderRadius: 6,
+                                                background: '#FFFBEB',
+                                                border: '1px solid #FDE68A',
+                                                color: '#92400E',
+                                                fontSize: 12,
+                                                fontWeight: 600
+                                            }}>
+                                                💳 Cliente con saldo pendiente en Cta. Cte.: <strong>{fmtMoney(saldoActual)}</strong>
+                                                {limite > 0 ? ` (Límite: ${fmtMoney(limite)})` : ''}
+                                            </div>
+                                        );
+                                    }
+                                    return null;
+                                })()}
                             </div>
                             <div className="field">
                                 <label>Fecha de emisión</label>

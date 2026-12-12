@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -315,6 +316,14 @@ export default function DepositoKanban() {
                             style={{ width: 240, fontSize: 13 }}
                         />
                     )}
+                    <Link
+                        to="/mi-ruta"
+                        className="btn btn-secondary btn-sm"
+                        style={{ textDecoration: 'none', fontWeight: 700 }}
+                        title="Ir a Mi Ruta de Reparto"
+                    >
+                        🧭 Ir a Mi Ruta
+                    </Link>
                     <button
                         className="btn btn-secondary"
                         onClick={cargarTablero}
@@ -330,6 +339,14 @@ export default function DepositoKanban() {
             {vistaActual === 'mapa' ? (
                 <ActiveOrdersMap
                     onOrdersChange={() => cargarTablero()}
+                    onVerRemito={async (r) => {
+                        try {
+                            const { data } = await api.client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
+                            setRemitoParaVer(data);
+                        } catch (err) {
+                            console.error('Error abriendo remito:', err);
+                        }
+                    }}
                     height={560}
                 />
             ) : (
@@ -540,31 +557,51 @@ export default function DepositoKanban() {
                                                         <span>📋 {pedido.items_cantidad || 0} ítems</span>
                                                     </div>
 
-                                                    {/* OPERARIO ASIGNADO O BLOQUEO */}
-                                                    <div style={{ marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                                        {pedido.operario_nombre ? (
-                                                            <span style={{
-                                                                fontSize: 11.5,
-                                                                fontWeight: 700,
-                                                                padding: '3px 8px',
-                                                                borderRadius: 6,
-                                                                background: esMio ? '#DBEAFE' : '#FEE2E2',
-                                                                color: esMio ? '#1E40AF' : '#991B1B',
-                                                                display: 'inline-flex',
-                                                                alignItems: 'center',
-                                                                gap: 5
-                                                            }}>
-                                                                <span>{esMio ? '👤 Mi pedido' : '🔒 Asignado a:'}</span>
-                                                                <strong>{pedido.operario_nombre}</strong>
+                                                    {/* OPERARIO ASIGNADO O BLOQUEO + REPARTIDOR */}
+                                                    <div style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                                            {pedido.operario_nombre ? (
+                                                                <span style={{
+                                                                    fontSize: 11.5,
+                                                                    fontWeight: 700,
+                                                                    padding: '3px 8px',
+                                                                    borderRadius: 6,
+                                                                    background: esMio ? '#DBEAFE' : '#FEE2E2',
+                                                                    color: esMio ? '#1E40AF' : '#991B1B',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: 5
+                                                                }}>
+                                                                    <span>{esMio ? '👤 Mi pedido' : '🔒 Asignado a:'}</span>
+                                                                    <strong>{pedido.operario_nombre}</strong>
+                                                                </span>
+                                                            ) : (
+                                                                <span style={{ fontSize: 11, color: '#9CA3AF', fontStyle: 'italic' }}>
+                                                                    Libre para tomar
+                                                                </span>
+                                                            )}
+                                                            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#1A382B' }}>
+                                                                {fmtMoney(pedido.total)}
                                                             </span>
-                                                        ) : (
-                                                            <span style={{ fontSize: 11, color: '#9CA3AF', fontStyle: 'italic' }}>
-                                                                Libre para tomar
-                                                            </span>
+                                                        </div>
+                                                        {pedido.repartidor_asignado_id && pedido.repartidor_nombre && (
+                                                            <div>
+                                                                <span style={{
+                                                                    fontSize: 11,
+                                                                    fontWeight: 700,
+                                                                    padding: '2px 8px',
+                                                                    borderRadius: 6,
+                                                                    background: '#EEF2FF',
+                                                                    color: '#3730A3',
+                                                                    border: '1px solid #C7D2FE',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: 4
+                                                                }}>
+                                                                    🚚 Repartidor: <strong>{pedido.repartidor_nombre}</strong>
+                                                                </span>
+                                                            </div>
                                                         )}
-                                                        <span style={{ fontSize: 12.5, fontWeight: 700, color: '#1A382B' }}>
-                                                            {fmtMoney(pedido.total)}
-                                                        </span>
                                                     </div>
 
                                                     {/* BOTONES DE ACCIÓN RÁPIDA */}

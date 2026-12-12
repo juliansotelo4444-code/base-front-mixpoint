@@ -77,6 +77,8 @@ export default function MercadoPagoLiveModal({ onClose, remitoTarget = null, onP
 
     const pagosFiltrados = pagos
         .filter((p) => {
+            // Al validar pago de un remito, mostrar únicamente ingresos (entradas)
+            if (remitoTarget && p.tipo_movimiento === 'salida') return false;
             if (!busqueda.trim()) return true;
             const q = busqueda.toLowerCase();
             return (
@@ -244,7 +246,8 @@ export default function MercadoPagoLiveModal({ onClose, remitoTarget = null, onP
                         ) : (
                             <div className="stack gap-sm" style={{ maxHeight: 420, overflowY: 'auto', paddingRight: 2 }}>
                                 {pagosFiltrados.map((p) => {
-                                    const matchExacto = !p.ya_conciliado && esCoincidenciaExacta(p);
+                                    const esSalida = p.tipo_movimiento === 'salida';
+                                    const matchExacto = !esSalida && !p.ya_conciliado && esCoincidenciaExacta(p);
                                     const estaConfirmando = confirmandoId === p.id;
 
                                     return (
@@ -254,7 +257,7 @@ export default function MercadoPagoLiveModal({ onClose, remitoTarget = null, onP
                                                 padding: '12px 14px',
                                                 borderRadius: 10,
                                                 background: matchExacto ? '#ECFDF5' : '#FFFFFF',
-                                                border: matchExacto ? '2px solid #10B981' : '1.5px solid var(--color-border)',
+                                                border: matchExacto ? '2px solid #10B981' : `1.5px solid ${esSalida ? '#FECACA' : 'var(--color-border)'}`,
                                                 display: 'flex',
                                                 flexDirection: 'column',
                                                 gap: 8
@@ -263,6 +266,16 @@ export default function MercadoPagoLiveModal({ onClose, remitoTarget = null, onP
                                             <div className="spread" style={{ alignItems: 'flex-start', gap: 10 }}>
                                                 <div style={{ minWidth: 0 }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                        <span style={{
+                                                            background: esSalida ? '#FEE2E2' : '#DCFCE7',
+                                                            color: esSalida ? '#B91C1C' : '#166534',
+                                                            fontSize: 10.5,
+                                                            fontWeight: 800,
+                                                            padding: '2px 7px',
+                                                            borderRadius: 6
+                                                        }}>
+                                                            {esSalida ? '⬆️ SALIDA' : '⬇️ ENTRADA'}
+                                                        </span>
                                                         {matchExacto && (
                                                             <span style={{
                                                                 background: '#10B981',
@@ -300,10 +313,10 @@ export default function MercadoPagoLiveModal({ onClose, remitoTarget = null, onP
                                                 </div>
 
                                                 <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                                                    <div className="mono" style={{ fontSize: 20, fontWeight: 900, color: '#047857' }}>
-                                                        {fmtMoney(p.monto)}
+                                                    <div className="mono" style={{ fontSize: 20, fontWeight: 900, color: esSalida ? '#B91C1C' : '#047857' }}>
+                                                        {esSalida ? `- ${fmtMoney(p.monto)}` : `+ ${fmtMoney(p.monto)}`}
                                                     </div>
-                                                    {p.ya_conciliado && (
+                                                    {p.ya_conciliado && !esSalida && (
                                                         <span style={{
                                                             display: 'inline-block',
                                                             marginTop: 2,
@@ -320,7 +333,7 @@ export default function MercadoPagoLiveModal({ onClose, remitoTarget = null, onP
                                                 </div>
                                             </div>
 
-                                            {remitoTarget && !p.ya_conciliado && (
+                                            {remitoTarget && !esSalida && !p.ya_conciliado && (
                                                 <div style={{ display: 'flex', justifyContent: 'flex-end', borderTop: '1px solid rgba(0,0,0,0.06)', paddingTop: 8 }}>
                                                     {esSoloLectura ? (
                                                         <span style={{

@@ -1,10 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import client from '../api/client';
 import Modal from '../components/Modal';
 import CuentaCorrienteModal from '../components/CuentaCorrienteModal';
 import { IconPlus, IconBuscar, IconEditar, IconBaja } from '../components/Icons';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
+
+function buildWaCobroUrl(c) {
+    let tel = String(c.telefono || '').replace(/\D/g, '');
+    if (tel.startsWith('0')) tel = tel.slice(1);
+    if (tel.startsWith('15')) tel = '11' + tel.slice(2);
+    if (!tel.startsWith('549') && tel.length >= 10) tel = '549' + tel;
+    const msg = `Hola *${c.razon_social}*! Te escribimos desde *Mix Point Distribuidora*.\n\nTe recordamos que tu saldo pendiente en cuenta corriente es de *${fmtMoney(c.saldo_cuenta)}*.\nDatos para transferencia: Alias *mixpoint2026*\n\n¡Muchas gracias!`;
+    return tel.length >= 10 ? `https://wa.me/${tel}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+}
+
+function diasDesde(fechaStr) {
+    if (!fechaStr) return null;
+    const d = new Date(fechaStr);
+    if (Number.isNaN(d.getTime())) return null;
+    return Math.max(0, Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24)));
+}
 
 const LISTA_NOMBRES = {
     kg: 'Minorista (1kg)',
@@ -33,6 +49,7 @@ export default function Clientes() {
     const [clientes, setClientes] = useState([]);
     const [q, setQ] = useState('');
     const [loading, setLoading] = useState(true);
+    const [tabVista, setTabVista] = useState('todos'); // 'todos' | 'deudores'
     const [modalOpen, setModalOpen] = useState(false);
     const [clienteCtaCte, setClienteCtaCte] = useState(null);
     const [editando, setEditando] = useState(null);
@@ -90,19 +107,55 @@ export default function Clientes() {
         cargar();
     }
 
+    const clientesConDeuda = useMemo(
+        () => clientes
+            .filter(c => Number(c.saldo_cuenta) > 0)
+            .sort((a, b) => Number(b.saldo_cuenta) - Number(a.saldo_cuenta)),
+        [clientes]
+    );
+
+    const totalDeudaCalle = useMemo(
+        () => clientesConDeuda.reduce((acc, c) => acc + (Number(c.saldo_cuenta) || 0), 0),
+        [clientesConDeuda]
+    );
+
+    const listaMostrar = tabVista === 'deudores' ? clientesConDeuda : clientes;
+
     return (
         <div className="stack gap-lg">
-            <div className="spread page-header">
+            <div className="spread page-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
                     <h1 style={{ fontSize: 26 }}>Clientes</h1>
-                    <p className="muted text-sm" style={{ marginTop: 4 }}>{clientes.length} clientes activos</p>
+                    <p className="muted text-sm" style={{ marginTop: 4 }}>
+                        {clientes.length} clientes activos · Deuda total en la calle:{' '}
+                        <strong style={{ color: totalDeudaCalle > 0 ? '#B91C1C' : '#047857' }}>{fmtMoney(totalDeudaCalle)}</strong>
+                    </p>
                 </div>
                 <button className="btn btn-primary" onClick={abrirNuevo}><IconPlus /> Nuevo cliente</button>
             </div>
 
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                    type="button"
+                    className={`btn btn-sm ${tabVista === 'todos' ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setTabVista('todos')}
+                    style={{ fontWeight: 700 }}
+                >
+                    📇 Todos los clientes ({clientes.length})
+                </button>
+                <button
+                    type="button"
+                    className={`btn btn-sm ${tabVista === 'deudores' ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setTabVista('deudores')}
+                    style={{ fontWeight: 700 }}
+                >
+                    💸 Cuentas a Cobrar ({clientesConDeuda.length})
+                </button>
+            </div>
+
             <div className="card">
-                <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--color-border)' }}>
-                    <div className="row gap-sm" style={{ maxWidth: 340 }}>
+                <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                    <div className="row gap-sm" style={{ maxWidth: 340, flex: 1 }}>
                         <IconBuscar style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
                         <input
                             placeholder="Buscar por razón social, CUIT o email…"
@@ -111,6 +164,11 @@ export default function Clientes() {
                             style={{ border: 'none', outline: 'none', width: '100%', fontSize: 14, background: 'transparent' }}
                         />
                     </div>
+                    {tabVista === 'deudores' && (
+                        <div style={{ fontSize: 13, fontWeight: 700, color: '#B91C1C' }}>
+                            Total a cobrar: <span className="mono">{fmtMoney(totalDeudaCalle)}</span>
+                        </div>
+                    )}
                 </div>
 
                 <div className="table-wrap">
@@ -122,9 +180,19 @@ export default function Clientes() {
                             </tr>
                         </thead>
                         <tbody>
-                            {clientes.map(c => (
+                            {listaMostrar.map(c => {
+                                const dias = diasDesde(c.ultima_actividad_deuda);
+                                const vencido = Number(c.plazo_dias) > 0 && dias !== null && dias > Number(c.plazo_dias) && Number(c.saldo_cuenta) > 0;
+                                return (
                                 <tr key={c.id}>
-                                    <td style={{ fontWeight: 600 }}>{c.razon_social}</td>
+                                    <td>
+                                        <div style={{ fontWeight: 600 }}>{c.razon_social}</div>
+                                        {tabVista === 'deudores' && dias !== null && (
+                                            <div className="text-xs" style={{ color: vencido ? '#B91C1C' : '#64748B', fontWeight: vencido ? 700 : 400 }}>
+                                                {vencido ? `⏰ Vencido (${dias} días · plazo ${c.plazo_dias}d)` : `Últ. movimiento hace ${dias} días`}
+                                            </div>
+                                        )}
+                                    </td>
                                     <td className="mono muted">{c.cuit || '—'}</td>
                                     <td>{c.localidad || '—'}</td>
                                     <td>
@@ -155,6 +223,18 @@ export default function Clientes() {
                                     </td>
                                     <td>
                                         <div className="row gap-xs" style={{ justifyContent: 'flex-end' }}>
+                                            {Number(c.saldo_cuenta) > 0 && (
+                                                <a
+                                                    href={buildWaCobroUrl(c)}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="btn btn-sm"
+                                                    style={{ background: '#ECFDF5', color: '#047857', border: '1px solid #A7F3D0', fontWeight: 700, textDecoration: 'none' }}
+                                                    title="Enviar recordatorio de saldo por WhatsApp"
+                                                >
+                                                    💬 Cobrar WA
+                                                </a>
+                                            )}
                                             <button className="btn btn-secondary btn-sm" onClick={() => setClienteCtaCte(c)} title="Ver cuenta corriente y registrar cobros">
                                                 💳 Cta. Cte.
                                             </button>
@@ -163,13 +243,14 @@ export default function Clientes() {
                                         </div>
                                     </td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                         </tbody>
                     </table>
-                    {!loading && clientes.length === 0 && (
+                    {!loading && listaMostrar.length === 0 && (
                         <div className="empty-state">
                             <div className="icon">📇</div>
-                            <p>No hay clientes que coincidan con la búsqueda.</p>
+                            <p>{tabVista === 'deudores' ? 'No hay clientes con saldo pendiente.' : 'No hay clientes que coincidan con la búsqueda.'}</p>
                         </div>
                     )}
                 </div>

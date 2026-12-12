@@ -26,6 +26,7 @@ const DepositoKanban = lazy(() => import('./pages/DepositoKanban'));
 const AuditLogTimeline = lazy(() => import('./pages/AuditLogTimeline'));
 const Retencion = lazy(() => import('./pages/Retencion'));
 const ManualUsuario = lazy(() => import('./pages/ManualUsuario'));
+const SeguimientoPublico = lazy(() => import('./pages/SeguimientoPublico'));
 
 function RutaPrivada({ children }) {
     const { usuario } = useAuth();
@@ -86,6 +87,7 @@ export default function App() {
                     <PageSuspense>
                         <Routes>
                             <Route path="/login" element={<Login />} />
+                            <Route path="/seguimiento/:token" element={<SeguimientoPublico />} />
                             <Route path="/" element={<RutaPrivada><Layout /></RutaPrivada>}>
                                 <Route index element={<RutaProtegidaPermiso ruta="/"><Dashboard /></RutaProtegidaPermiso>} />
                                 <Route path="remitos" element={<RutaProtegidaPermiso ruta="/remitos"><Remitos /></RutaProtegidaPermiso>} />
