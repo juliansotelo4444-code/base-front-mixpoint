@@ -325,3 +325,208 @@ export function buildGoogleMapsRouteUrl(remitos = []) {
 
     return `https://www.google.com/maps/dir/?${params.toString()}`;
 }
+
+export const ZONAS_MACRO = [
+    'Zona Oeste',
+    'CABA',
+    'Zona Sur',
+    'Zona Norte',
+    'Interior / Otros'
+];
+
+export const FRANJAS_HORARIAS = [
+    { value: 'manana', label: '🌅 Mañana (08 a 12)', corto: 'Mañana', bg: '#FEF3C7', color: '#92400E', border: '#FDE68A' },
+    { value: 'mediodia', label: '☀️ Mediodía (12 a 15)', corto: 'Mediodía', bg: '#FFEDD5', color: '#C2410C', border: '#FED7AA' },
+    { value: 'tarde', label: '🌆 Tarde (15 a 19)', corto: 'Tarde', bg: '#DBEAFE', color: '#1E40AF', border: '#BFDBFE' },
+    { value: 'todo_el_dia', label: '🕐 Todo el día', corto: 'Todo el día', bg: '#F1F5F9', color: '#334155', border: '#CBD5E1' }
+];
+
+export const DIAS_SEMANA = [
+    { value: 'todos', label: 'Todos los días' },
+    { value: 'lunes_a_viernes', label: 'Lunes a Viernes' },
+    { value: 'lunes', label: 'Lunes' },
+    { value: 'martes', label: 'Martes' },
+    { value: 'miercoles', label: 'Miércoles' },
+    { value: 'jueves', label: 'Jueves' },
+    { value: 'viernes', label: 'Viernes' },
+    { value: 'sabado', label: 'Sábado' }
+];
+
+export function getFranjaInfo(franja) {
+    const val = String(franja || '').trim();
+    const found = FRANJAS_HORARIAS.find((f) => f.value === val);
+    if (found) return found;
+    return {
+        value: val || 'sin_franja',
+        label: 'Sin franja horaria',
+        corto: 'Sin horario',
+        bg: '#F8FAFC',
+        color: '#64748B',
+        border: '#E2E8F0'
+    };
+}
+
+function sinAcentosFront(str) {
+    return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
+
+const MACRO_ZONA_TOKENS = {
+    'Zona Oeste': [
+        'ituzaingo', 'ituzsimgo', 'udaondo', 'leloir', 'moron', 'castelar', 'haedo', 'palomar',
+        'villa sarmiento', 'hurlingham', 'tesei', 'william morris', 'moreno', 'trujui',
+        'paso del rey', 'la reja', 'francisco alvarez', 'merlo', 'padua', 'libertad',
+        'pontevedra', 'mariano acosta', 'parque san martin', 'san justo', 'ramos mejia',
+        'lomas del mirador', 'villa luzuriaga', 'la tablada', 'tapiales', 'isidro casanova',
+        'laferrere', 'gonzalez catan', 'ciudad evita', 'ciudadela', 'caseros', 'santos lugares',
+        'martin coronado', 'loma hermosa', 'general rodriguez', 'lujan', 'marcos paz', 'zona oeste'
+    ],
+    CABA: [
+        'caba', 'capital federal', 'ciudad autonoma', 'palermo', 'caballito', 'boedo', 'flores',
+        'floresta', 'almagro', 'belgrano', 'recoleta', 'villa urquiza', 'urquiza', 'villa devoto',
+        'devoto', 'villa del parque', 'parque avellaneda', 'mataderos', 'liniers', 'versalles',
+        'villa luro', 'villa crespo', 'colegiales', 'chacarita', 'paternal', 'saavedra',
+        'san telmo', 'barracas', 'la boca', 'monserrat', 'montserrat', 'parque patricios',
+        'pompeya', 'parque chacabuco', 'retiro', 'balvanera', 'puerto madero', 'constitucion'
+    ],
+    'Zona Sur': [
+        'avellaneda', 'dominico', 'villa corina', 'wilde', 'sarandi', 'gerli', 'lanus',
+        'lomas de zamora', 'banfield', 'temperley', 'adrogue', 'burzaco', 'longchamps',
+        'claypole', 'rafael calzada', 'quilmes', 'ezpeleta', 'bernal', 'don bosco', 'solano',
+        'berazategui', 'florencio varela', 'varela', 'monte grande', 'esteban echeverria',
+        'luis guillon', 'el jaguel', 'ezeiza', 'canning', 'tristan suarez', 'la plata',
+        'city bell', 'gonnet', 'zona sur'
+    ],
+    'Zona Norte': [
+        'san isidro', 'beccar', 'martinez', 'vicente lopez', 'olivos', 'florida', 'munro',
+        'villa martelli', 'san fernando', 'victoria', 'virreyes', 'tigre', 'san martin',
+        'villa ballester', 'jose leon suarez', 'villa lynch', 'pilar', 'escobar', 'garin',
+        'maschwitz', 'san miguel', 'bella vista', 'muniz', 'jose c paz', 'malvinas argentinas',
+        'grand bourg', 'los polvorines', 'tortuguitas', 'zona norte'
+    ]
+};
+
+/**
+ * Clasifica un remito o parada en su macro-zona logística (prioriza `zona_entrega`).
+ */
+export function clasificarMacroZona(remito = {}) {
+    const explicita = String(remito?.zona_entrega || remito?.zona || '').trim();
+    if (explicita) return explicita;
+
+    const dir = String(remito?.direccion_entrega || remito?.cliente_direccion || remito?.cliente_direccion_base || remito?.direccion || '').trim();
+    const loc = extraerLocalidadDeDireccion(dir, remito?.cliente_localidad || remito?.localidad || '');
+    const corpus = sinAcentosFront([loc, remito?.cliente_localidad, remito?.localidad, dir].filter(Boolean).join(' '));
+    if (!corpus) return 'Interior / Otros';
+
+    // Priorizar marca explícita CABA antes que Avellaneda ("Parque Avellaneda Caba")
+    if (/\b(caba|c\.a\.b\.a\.?|capital federal|ciudad autonoma)\b/.test(corpus)) {
+        return 'CABA';
+    }
+
+    for (const [macroZona, tokens] of Object.entries(MACRO_ZONA_TOKENS)) {
+        if (tokens.some((tk) => corpus.includes(tk))) {
+            return macroZona;
+        }
+    }
+
+    return 'Interior / Otros';
+}
+
+/**
+ * Divide paradas (remitos o paradas fijas de ruta) en tramos de hasta 10 destinos
+ * compatibles con Google Maps Directions, respetando orden manual o vecino más cercano.
+ */
+export function buildGoogleMapsTramos(paradas = [], origen = DEPOSITO_MIXPOINT) {
+    if (!Array.isArray(paradas) || paradas.length === 0) return [];
+
+    const origLat = Number.isFinite(Number(origen?.lat)) ? Number(origen.lat) : DEPOSITO_MIXPOINT.lat;
+    const origLng = Number.isFinite(Number(origen?.lng)) ? Number(origen.lng) : DEPOSITO_MIXPOINT.lng;
+
+    const geocodificadas = [];
+    const sinCoords = [];
+
+    for (const p of paradas) {
+        const lat = p?.lat != null && p?.lat !== '' ? Number(p.lat) : NaN;
+        const lng = p?.lng != null && p?.lng !== '' ? Number(p.lng) : NaN;
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            const ordRaw = p?.orden_entrega ?? p?.orden;
+            const ordenNum = (ordRaw !== undefined && ordRaw !== null && ordRaw !== '' && Number.isFinite(Number(ordRaw)) && Number(ordRaw) > 0)
+                ? Number(ordRaw)
+                : null;
+            geocodificadas.push({ ...p, lat, lng, _ordenManual: ordenNum });
+        } else {
+            const dir = String(p?.direccion_entrega || p?.cliente_direccion || p?.cliente_direccion_base || p?.direccion || '').trim();
+            const loc = String(p?.cliente_localidad || p?.localidad || '').trim();
+            if (!dir && !loc) continue;
+            const textoCompleto = `${dir} ${loc}`;
+            const yaTieneProvincia = /(neuqu[eé]n|c[oó]rdoba|santa fe|mendoza|salta|tucum[aá]n|caba|capital federal|buenos aires|argentina)/i.test(textoCompleto);
+            sinCoords.push([dir, loc, yaTieneProvincia ? 'Argentina' : 'Buenos Aires, Argentina'].filter(Boolean).join(', '));
+        }
+    }
+
+    const manuales = geocodificadas
+        .filter((p) => p._ordenManual !== null)
+        .sort((a, b) => a._ordenManual - b._ordenManual);
+    const automaticas = geocodificadas.filter((p) => p._ordenManual === null);
+
+    let curLat = manuales.length > 0 ? manuales[manuales.length - 1].lat : origLat;
+    let curLng = manuales.length > 0 ? manuales[manuales.length - 1].lng : origLng;
+    const autoOrdenadas = [];
+    const restantes = [...automaticas];
+
+    while (restantes.length > 0) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < restantes.length; i++) {
+            const d = haversineKm(curLat, curLng, restantes[i].lat, restantes[i].lng);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        const [next] = restantes.splice(bestIdx, 1);
+        autoOrdenadas.push(next);
+        curLat = next.lat;
+        curLng = next.lng;
+    }
+
+    const destinos = [
+        ...manuales.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`),
+        ...autoOrdenadas.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`),
+        ...sinCoords
+    ];
+
+    if (destinos.length === 0) return [];
+
+    const tramos = [];
+    const CHUNK = 10;
+    for (let i = 0; i < destinos.length; i += CHUNK) {
+        const chunk = destinos.slice(i, i + CHUNK);
+        const tramoOrigen = i === 0 ? `${origLat},${origLng}` : destinos[i - 1];
+        const destination = chunk[chunk.length - 1];
+        const waypoints = chunk.slice(0, -1);
+
+        const params = new URLSearchParams({
+            api: '1',
+            origin: tramoOrigen,
+            destination,
+            travelmode: 'driving'
+        });
+        if (waypoints.length > 0) {
+            params.set('waypoints', waypoints.join('|'));
+        }
+
+        tramos.push({
+            tramo: tramos.length + 1,
+            desde: i + 1,
+            hasta: i + chunk.length,
+            cantidad: chunk.length,
+            url: `https://www.google.com/maps/dir/?${params.toString()}`
+        });
+    }
+
+    return tramos;
+}

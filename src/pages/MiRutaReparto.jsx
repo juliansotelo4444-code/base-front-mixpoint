@@ -1,24 +1,28 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import Modal from '../components/Modal';
 import MercadoPagoLiveModal from '../components/MercadoPagoLiveModal';
 import ActiveOrdersMap from '../components/ActiveOrdersMap';
+import OrganizadorPedidosPanel from '../components/OrganizadorPedidosPanel';
+import SalidaMaterialesPanel from '../components/SalidaMaterialesPanel';
+import RutasPredeterminadasPanel from '../components/RutasPredeterminadasPanel';
 import RemitoImprimible from '../components/RemitoImprimible';
 import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
 import HojaDeRutaModal from '../components/HojaDeRutaModal';
 import CuentaCorrienteModal from '../components/CuentaCorrienteModal';
 import { esFechaDeHoy, esFechaDeEsteMes, formatearFecha } from '../utils/fechas';
 import {
-    buildGoogleMapsRouteUrl,
+    buildGoogleMapsTramos,
     esPedidoFragil,
     getDriverColor,
     ordenarParadasDesdeDeposito,
     haversineKm,
     DEPOSITO_MIXPOINT,
-    extraerLocalidadDeDireccion
+    extraerLocalidadDeDireccion,
+    getFranjaInfo
 } from '../utils/geocoding';
 import { getPendingEntregas, enqueueEntrega, syncPendingEntregas, OFFLINE_QUEUE_EVENT } from '../utils/offlineQueue';
 
@@ -131,8 +135,16 @@ async function comprimirImagenFile(file) {
 
 export default function MiRutaReparto() {
     const { usuario, tienePermiso } = useAuth();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const vistaQuery = searchParams.get('vista');
+    const [vistaPrincipal, setVistaPrincipal] = useState(() => (
+        ['ruta', 'organizar', 'materiales', 'rutas'].includes(vistaQuery) ? vistaQuery : 'ruta'
+    ));
     const [remitos, setRemitos] = useState([]);
     const [usuariosEquipo, setUsuariosEquipo] = useState([]);
+    const [rutasPredeterminadas, setRutasPredeterminadas] = useState([]);
+    const [materialesFiltro, setMaterialesFiltro] = useState({ remitos: null, titulo: '' });
+    const [hojaDeRutaIdsOverride, setHojaDeRutaIdsOverride] = useState(null);
     const [loading, setLoading] = useState(true);
     const [tab, setTab] = useState('ruta'); // 'ruta' | 'entregados_hoy' | 'mes'
     const [filtroRuta, setFiltroRuta] = useState(() => (usuario?.rol === 'repartidor' ? 'mio' : 'todos'));
@@ -173,14 +185,27 @@ export default function MiRutaReparto() {
     // Modal ver foto guardada
     const [fotoVerRemito, setFotoVerRemito] = useState(null);
 
+    useEffect(() => {
+        if (['ruta', 'organizar', 'materiales', 'rutas'].includes(vistaQuery) && vistaQuery !== vistaPrincipal) {
+            setVistaPrincipal(vistaQuery);
+        }
+    }, [vistaQuery, vistaPrincipal]);
+
+    const cambiarVistaPrincipal = useCallback((nextVista) => {
+        setVistaPrincipal(nextVista);
+        setSearchParams(nextVista === 'ruta' ? {} : { vista: nextVista }, { replace: true });
+    }, [setSearchParams]);
+
     const cargar = useCallback(async () => {
         try {
-            const [resRemitos, resUsuarios] = await Promise.all([
+            const [resRemitos, resUsuarios, resRutas] = await Promise.all([
                 client.get('/remitos', { params: { _t: Date.now() } }),
-                client.get('/usuarios/equipo').catch(() => ({ data: [] }))
+                client.get('/usuarios/equipo').catch(() => ({ data: [] })),
+                client.get('/rutas-predeterminadas').catch(() => ({ data: [] }))
             ]);
             setRemitos(Array.isArray(resRemitos.data) ? resRemitos.data : []);
             setUsuariosEquipo(Array.isArray(resUsuarios.data) ? resUsuarios.data : []);
+            setRutasPredeterminadas(Array.isArray(resRutas.data) ? resRutas.data : []);
         } catch (err) {
             console.error('Error cargando ruta:', err);
         } finally {
@@ -229,6 +254,7 @@ export default function MiRutaReparto() {
             'remito:pago_cambiado',
             'remito:repartidor_asignado',
             'remito:ubicacion_actualizada',
+            'remito:programacion_actualizada',
             'kanban:movido',
             'kanban:batch_actualizado',
             'remito:asignado',
@@ -311,10 +337,15 @@ export default function MiRutaReparto() {
         [tab, filtrados]
     );
 
-    // Enlace multi-parada en Google Maps para las entregas activas filtradas del repartidor seleccionado
-    const googleMapsMultiStopUrl = useMemo(
-        () => buildGoogleMapsRouteUrl(tab === 'ruta' ? filtrados : enRutaLista),
+    // Enlaces multi-tramo en Google Maps (si hay >10 paradas se divide automáticamente en Tramo 1, Tramo 2...)
+    const googleMapsTramosRuta = useMemo(
+        () => buildGoogleMapsTramos(tab === 'ruta' ? filtrados : enRutaLista),
         [tab, filtrados, enRutaLista]
+    );
+
+    const remitosActivosTodos = useMemo(
+        () => remitos.filter((r) => ['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado)),
+        [remitos]
     );
 
     // Valor sincronizado con la leyenda del ActiveOrdersMap
@@ -612,7 +643,7 @@ export default function MiRutaReparto() {
                     </p>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    {pendientesSalidaRuta.length > 0 && (
+                    {vistaPrincipal === 'ruta' && pendientesSalidaRuta.length > 0 && (
                         <button
                             type="button"
                             className="btn btn-sm"
@@ -629,27 +660,33 @@ export default function MiRutaReparto() {
                             {iniciandoRuta ? '⏳ Iniciando...' : `🚚 Salir con ruta (${pendientesSalidaRuta.length})`}
                         </button>
                     )}
-                    <button
-                        type="button"
-                        className={`btn btn-sm ${mostrarMapa ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => setMostrarMapa((v) => !v)}
-                        style={{ fontWeight: 700 }}
-                    >
-                        {mostrarMapa ? '🗺️ Ocultar Mapa' : '🗺️ Ver Mapa de Pedidos'}
-                    </button>
+                    {vistaPrincipal === 'ruta' && (
+                        <button
+                            type="button"
+                            className={`btn btn-sm ${mostrarMapa ? 'btn-primary' : 'btn-secondary'}`}
+                            onClick={() => setMostrarMapa((v) => !v)}
+                            style={{ fontWeight: 700 }}
+                        >
+                            {mostrarMapa ? '🗺️ Ocultar Mapa' : '🗺️ Ver Mapa de Pedidos'}
+                        </button>
+                    )}
                     {filtrados.length > 0 && (
                         <button
                             type="button"
                             className="btn btn-sm btn-secondary"
-                            onClick={() => setHojaDeRutaOpen(true)}
+                            onClick={() => {
+                                setHojaDeRutaIdsOverride(null);
+                                setHojaDeRutaOpen(true);
+                            }}
                             style={{ fontWeight: 700, borderColor: 'var(--color-primary)', color: 'var(--color-primary-dark)' }}
                         >
                             📋 Hoja de Ruta / Picking A4 ({filtrados.length})
                         </button>
                     )}
-                    {googleMapsMultiStopUrl && (
+                    {googleMapsTramosRuta.map((tr) => (
                         <a
-                            href={googleMapsMultiStopUrl}
+                            key={tr.tramo}
+                            href={tr.url}
                             target="_blank"
                             rel="noreferrer"
                             className="btn btn-sm"
@@ -661,9 +698,9 @@ export default function MiRutaReparto() {
                                 textDecoration: 'none'
                             }}
                         >
-                            🧭 Abrir ruta en Google Maps ({Math.min(10, (tab === 'ruta' ? filtrados : enRutaLista).length)})
+                            🧭 {googleMapsTramosRuta.length > 1 ? `Maps Tramo ${tr.tramo} (${tr.desde}–${tr.hasta})` : `Abrir ruta en Google Maps (${tr.cantidad})`}
                         </a>
-                    )}
+                    ))}
                     {tienePermiso('/deposito-kanban') && (
                         <Link to="/deposito-kanban" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 600 }}>
                             📦 Ir a Depósito
@@ -729,7 +766,79 @@ export default function MiRutaReparto() {
                 </div>
             </div>
 
+            {/* SELECTOR DE VISTA PRINCIPAL DEL MÓDULO LOGÍSTICO */}
+            <div style={{
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: 6,
+                borderRadius: 12,
+                background: 'var(--color-surface)',
+                border: '1px solid var(--color-border)'
+            }}>
+                {[
+                    { id: 'ruta', label: `🚚 Hoja de Ruta (${enRutaLista.length})` },
+                    { id: 'organizar', label: '🗂️ Organizar (Zona / Día / Horario)' },
+                    { id: 'materiales', label: '📦 Salida de Materiales' },
+                    { id: 'rutas', label: `🧭 Rutas Predeterminadas (${rutasPredeterminadas.length})` }
+                ].map((v) => (
+                    <button
+                        key={v.id}
+                        type="button"
+                        className={`btn btn-sm ${vistaPrincipal === v.id ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => cambiarVistaPrincipal(v.id)}
+                        style={{ flex: 1, minWidth: 160, justifyContent: 'center', fontWeight: 800 }}
+                    >
+                        {v.label}
+                    </button>
+                ))}
+            </div>
+
+            {vistaPrincipal === 'organizar' && (
+                <OrganizadorPedidosPanel
+                    remitos={enRutaLista}
+                    usuariosEquipo={usuariosEquipo}
+                    rutasPredeterminadas={rutasPredeterminadas}
+                    onUpdated={() => cargar()}
+                    onVerMaterialesGrupo={(lista, titulo) => {
+                        setMaterialesFiltro({ remitos: lista, titulo });
+                        cambiarVistaPrincipal('materiales');
+                    }}
+                />
+            )}
+
+            {vistaPrincipal === 'materiales' && (
+                <SalidaMaterialesPanel
+                    remitos={materialesFiltro.remitos || enRutaLista}
+                    tituloFiltro={materialesFiltro.titulo}
+                    onLimpiarFiltro={() => setMaterialesFiltro({ remitos: null, titulo: '' })}
+                    onAbrirHojaA4={(ids) => {
+                        setHojaDeRutaIdsOverride(ids);
+                        setHojaDeRutaOpen(true);
+                    }}
+                />
+            )}
+
+            {vistaPrincipal === 'rutas' && (
+                <RutasPredeterminadasPanel
+                    remitosActivos={remitosActivosTodos}
+                    usuariosEquipo={usuariosEquipo}
+                    rutas={rutasPredeterminadas}
+                    onRutasChange={async () => {
+                        const { data } = await client.get('/rutas-predeterminadas').catch(() => ({ data: [] }));
+                        setRutasPredeterminadas(Array.isArray(data) ? data : []);
+                    }}
+                    onOrdersChange={() => cargar()}
+                    onVerMaterialesRuta={(lista, titulo) => {
+                        setMaterialesFiltro({ remitos: lista, titulo });
+                        cambiarVistaPrincipal('materiales');
+                    }}
+                />
+            )}
+
             {/* SELECTOR SUPERIOR: VER RUTA DE (TODOS / MI RUTA / USUARIO X) */}
+            {vistaPrincipal === 'ruta' && (
+            <>
             <div className="card card-pad" style={{ background: 'var(--color-surface)' }}>
                 <div className="stack gap-sm">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
@@ -965,6 +1074,34 @@ export default function MiRutaReparto() {
                                     <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--color-text)', marginTop: 2 }}>
                                         {r.cliente_nombre}
                                     </div>
+
+                                    {(r.zona_entrega || r.fecha_entrega_programada || r.franja_horaria || r.horario_entrega || r.ruta_nombre) && (
+                                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+                                            {r.zona_entrega && (
+                                                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 6, background: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0' }}>
+                                                    📍 {r.zona_entrega}
+                                                </span>
+                                            )}
+                                            {r.fecha_entrega_programada && (
+                                                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 6, background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE' }}>
+                                                    📅 {formatearFecha(r.fecha_entrega_programada)}
+                                                </span>
+                                            )}
+                                            {(r.franja_horaria || r.horario_entrega) && (() => {
+                                                const fInfo = getFranjaInfo(r.franja_horaria);
+                                                return (
+                                                    <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 6, background: fInfo.bg, color: fInfo.color, border: `1px solid ${fInfo.border}` }}>
+                                                        ⏰ {r.horario_entrega || fInfo.corto}
+                                                    </span>
+                                                );
+                                            })()}
+                                            {r.ruta_nombre && (
+                                                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 6, background: '#F8FAFC', color: '#334155', border: '1px solid #CBD5E1' }}>
+                                                    🧭 {r.ruta_nombre}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
 
                                     <div style={{ fontSize: 13, color: 'var(--color-text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
                                         {editandoDirId === r.id ? (
@@ -1330,6 +1467,8 @@ export default function MiRutaReparto() {
                     })}
                 </div>
             )}
+            </>
+            )}
 
             {/* MODAL VERIFICACIÓN SOLO LECTURA DE PAGO MP */}
             {mpTarget && (
@@ -1512,8 +1651,11 @@ export default function MiRutaReparto() {
             {/* MODAL HOJA DE RUTA Y PICKING A4 */}
             {hojaDeRutaOpen && (
                 <HojaDeRutaModal
-                    remitoIds={filtrados.map((r) => r.id)}
-                    onClose={() => setHojaDeRutaOpen(false)}
+                    remitoIds={hojaDeRutaIdsOverride || filtrados.map((r) => r.id)}
+                    onClose={() => {
+                        setHojaDeRutaOpen(false);
+                        setHojaDeRutaIdsOverride(null);
+                    }}
                 />
             )}
 

@@ -13,6 +13,7 @@ import MercadoPagoLiveModal from '../components/MercadoPagoLiveModal';
 import LinkPagoMPModal from '../components/LinkPagoMPModal';
 import { IconPlus, IconBuscar } from '../components/Icons';
 import { getFechaHoyLocal, formatearFecha, esFechaDeHoy, esFechaDeEsteMes, getNombreMesActual } from '../utils/fechas';
+import { ZONAS_MACRO, FRANJAS_HORARIAS } from '../utils/geocoding';
 import { exportarRemitoAWord } from '../utils/remitoWordExport';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
@@ -94,6 +95,10 @@ export default function Remitos() {
     const [bultosForm, setBultosForm] = useState(1);
     const [pesoKgForm, setPesoKgForm] = useState('');
     const [observaciones, setObservaciones] = useState('');
+    const [fechaEntregaProg, setFechaEntregaProg] = useState('');
+    const [franjaHorariaForm, setFranjaHorariaForm] = useState('');
+    const [horarioEntregaForm, setHorarioEntregaForm] = useState('');
+    const [zonaEntregaForm, setZonaEntregaForm] = useState('');
     const [permitirSinStock, setPermitirSinStock] = useState(true);
     const [descuentoPorcentaje, setDescuentoPorcentaje] = useState(0);
     const [tipoDescuento, setTipoDescuento] = useState('porcentaje'); // 'porcentaje' | 'monto'
@@ -112,6 +117,10 @@ export default function Remitos() {
         peso_kg: '',
         valor_declarado: '',
         observaciones: '',
+        fecha_entrega_programada: '',
+        franja_horaria: '',
+        horario_entrega: '',
+        zona_entrega: '',
         descuento_porcentaje: 0,
         permitir_sin_stock: true,
         motivo_edicion: ''
@@ -237,6 +246,10 @@ export default function Remitos() {
         setBultosForm(1);
         setPesoKgForm('');
         setObservaciones('');
+        setFechaEntregaProg('');
+        setFranjaHorariaForm('');
+        setHorarioEntregaForm('');
+        setZonaEntregaForm('');
         setPermitirSinStock(true);
         setDescuentoPorcentaje(0);
         setTipoDescuento('porcentaje');
@@ -339,6 +352,10 @@ export default function Remitos() {
                 bultos: Number(bultosForm) || 1,
                 peso_kg: pesoKgForm ? Number(pesoKgForm) : undefined,
                 observaciones,
+                fecha_entrega_programada: fechaEntregaProg || undefined,
+                franja_horaria: franjaHorariaForm || undefined,
+                horario_entrega: horarioEntregaForm || undefined,
+                zona_entrega: zonaEntregaForm || undefined,
                 permitir_sin_stock: permitirSinStock,
                 descuento_porcentaje: tipoDescuento === 'porcentaje' ? (Number(descuentoPorcentaje) || 0) : 0,
                 descuento_monto: tipoDescuento === 'monto' ? (Number(descuentoMonto) || 0) : 0,
@@ -466,6 +483,10 @@ export default function Remitos() {
                 peso_kg: data.peso_kg !== null && data.peso_kg !== undefined ? String(data.peso_kg) : '',
                 valor_declarado: data.valor_declarado !== null && data.valor_declarado !== undefined ? String(data.valor_declarado) : '',
                 observaciones: data.observaciones || '',
+                fecha_entrega_programada: data.fecha_entrega_programada ? String(data.fecha_entrega_programada).slice(0, 10) : '',
+                franja_horaria: data.franja_horaria || '',
+                horario_entrega: data.horario_entrega || '',
+                zona_entrega: data.zona_entrega || '',
                 descuento_porcentaje: data.descuento_porcentaje || 0,
                 tipo_descuento: 'porcentaje',
                 descuento_monto: '',
@@ -539,6 +560,10 @@ export default function Remitos() {
                 peso_kg: editForm.peso_kg !== '' ? Number(editForm.peso_kg) : undefined,
                 valor_declarado: editForm.valor_declarado !== '' ? Number(editForm.valor_declarado) : undefined,
                 observaciones: editForm.observaciones,
+                fecha_entrega_programada: editForm.fecha_entrega_programada,
+                franja_horaria: editForm.franja_horaria,
+                horario_entrega: editForm.horario_entrega,
+                zona_entrega: editForm.zona_entrega,
                 descuento_porcentaje: editForm.tipo_descuento === 'porcentaje' ? (Number(editForm.descuento_porcentaje) || 0) : 0,
                 descuento_monto: editForm.tipo_descuento === 'monto' ? (Number(editForm.descuento_monto) || 0) : 0,
                 permitir_sin_stock: editForm.permitir_sin_stock,
@@ -1685,6 +1710,51 @@ export default function Remitos() {
                             </div>
                         </div>
 
+                        {/* PROGRAMACIÓN DE ENTREGA OPCIONAL (DÍA / FRANJA / HORARIO / ZONA) */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, padding: '10px 12px', background: 'var(--color-surface-sunken)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
+                            <div className="field" style={{ margin: 0 }}>
+                                <label style={{ fontSize: 11.5 }}>📅 Día de entrega (opc.)</label>
+                                <input
+                                    type="date"
+                                    value={fechaEntregaProg}
+                                    onChange={e => setFechaEntregaProg(e.target.value)}
+                                />
+                            </div>
+                            <div className="field" style={{ margin: 0 }}>
+                                <label style={{ fontSize: 11.5 }}>⏰ Franja horaria</label>
+                                <select
+                                    value={franjaHorariaForm}
+                                    onChange={e => setFranjaHorariaForm(e.target.value)}
+                                >
+                                    <option value="">Sin especificar</option>
+                                    {FRANJAS_HORARIAS.map((f) => (
+                                        <option key={f.value} value={f.value}>{f.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div className="field" style={{ margin: 0 }}>
+                                <label style={{ fontSize: 11.5 }}>🕐 Horario puntual</label>
+                                <input
+                                    type="text"
+                                    placeholder="Ej: 10:00 a 12:00"
+                                    value={horarioEntregaForm}
+                                    onChange={e => setHorarioEntregaForm(e.target.value)}
+                                />
+                            </div>
+                            <div className="field" style={{ margin: 0 }}>
+                                <label style={{ fontSize: 11.5 }}>📍 Zona logística</label>
+                                <select
+                                    value={zonaEntregaForm}
+                                    onChange={e => setZonaEntregaForm(e.target.value)}
+                                >
+                                    <option value="">Automática según dirección</option>
+                                    {ZONAS_MACRO.map((z) => (
+                                        <option key={z} value={z}>{z}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
                         {/* ITEMS DE MERCADERÍA CON EDICIÓN DE PRECIOS */}
                         <div>
                             <div className="spread" style={{ marginBottom: 8, marginTop: 6 }}>
@@ -2321,6 +2391,51 @@ export default function Remitos() {
                                     value={editForm.peso_kg}
                                     onChange={e => setEditForm({ ...editForm, peso_kg: e.target.value })}
                                 />
+                            </div>
+
+                            <div className="field">
+                                <label>📅 Día entrega prog.</label>
+                                <input
+                                    type="date"
+                                    value={editForm.fecha_entrega_programada}
+                                    onChange={e => setEditForm({ ...editForm, fecha_entrega_programada: e.target.value })}
+                                />
+                            </div>
+
+                            <div className="field">
+                                <label>⏰ Franja horaria</label>
+                                <select
+                                    value={editForm.franja_horaria}
+                                    onChange={e => setEditForm({ ...editForm, franja_horaria: e.target.value })}
+                                >
+                                    <option value="">Sin especificar</option>
+                                    {FRANJAS_HORARIAS.map((f) => (
+                                        <option key={f.value} value={f.value}>{f.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div className="field">
+                                <label>🕐 Horario puntual</label>
+                                <input
+                                    type="text"
+                                    placeholder="Ej: 10:30"
+                                    value={editForm.horario_entrega}
+                                    onChange={e => setEditForm({ ...editForm, horario_entrega: e.target.value })}
+                                />
+                            </div>
+
+                            <div className="field">
+                                <label>📍 Zona logística</label>
+                                <select
+                                    value={editForm.zona_entrega}
+                                    onChange={e => setEditForm({ ...editForm, zona_entrega: e.target.value })}
+                                >
+                                    <option value="">Automática según dirección</option>
+                                    {ZONAS_MACRO.map((z) => (
+                                        <option key={z} value={z}>{z}</option>
+                                    ))}
+                                </select>
                             </div>
 
                             <div className="field">

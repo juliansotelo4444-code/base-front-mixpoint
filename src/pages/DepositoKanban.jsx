@@ -10,6 +10,7 @@ import TrackingDespachoModal from '../components/TrackingDespachoModal';
 import RemitoImprimible from '../components/RemitoImprimible';
 import ActiveOrdersMap from '../components/ActiveOrdersMap';
 import { formatearFecha } from '../utils/fechas';
+import { getFranjaInfo } from '../utils/geocoding';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
@@ -317,6 +318,14 @@ export default function DepositoKanban() {
                         />
                     )}
                     <Link
+                        to="/mi-ruta?vista=materiales"
+                        className="btn btn-secondary btn-sm"
+                        style={{ textDecoration: 'none', fontWeight: 700, borderColor: '#1A382B', color: '#1A382B' }}
+                        title="Ver salida consolidada de materiales y picking"
+                    >
+                        📦 Salida de Materiales
+                    </Link>
+                    <Link
                         to="/mi-ruta"
                         className="btn btn-secondary btn-sm"
                         style={{ textDecoration: 'none', fontWeight: 700 }}
@@ -556,6 +565,29 @@ export default function DepositoKanban() {
                                                         <span>⚖️ {pedido.peso_kg ? `${pedido.peso_kg} kg` : '—'}</span>
                                                         <span>📋 {pedido.items_cantidad || 0} ítems</span>
                                                     </div>
+
+                                                    {(pedido.zona_entrega || pedido.fecha_entrega_programada || pedido.franja_horaria || pedido.horario_entrega) && (
+                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+                                                            {pedido.zona_entrega && (
+                                                                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0' }}>
+                                                                    📍 {pedido.zona_entrega}
+                                                                </span>
+                                                            )}
+                                                            {pedido.fecha_entrega_programada && (
+                                                                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE' }}>
+                                                                    📅 {formatearFecha(pedido.fecha_entrega_programada)}
+                                                                </span>
+                                                            )}
+                                                            {(pedido.franja_horaria || pedido.horario_entrega) && (() => {
+                                                                const fInfo = getFranjaInfo(pedido.franja_horaria);
+                                                                return (
+                                                                    <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: fInfo.bg, color: fInfo.color, border: `1px solid ${fInfo.border}` }}>
+                                                                        ⏰ {pedido.horario_entrega || fInfo.corto}
+                                                                    </span>
+                                                                );
+                                                            })()}
+                                                        </div>
+                                                    )}
 
                                                     {/* OPERARIO ASIGNADO O BLOQUEO + REPARTIDOR */}
                                                     <div style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 5 }}>

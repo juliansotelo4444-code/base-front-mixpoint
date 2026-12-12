@@ -70,7 +70,7 @@ export const SECCIONES_MANUAL = [
         iconoKey: 'IconCamion',
         color: '#059669',
         esNuevo: true,
-        resumen: 'Mapa interactivo con GPS gratuito (Georef + Photon + OSM), orden por cercanía, modo offline, llamadas 1 toque y tracking público.',
+        resumen: 'Mapa interactivo (Georef + Photon + OSM), organización por Zonas/Días/Horarios, Salida de Materiales consolidada, Rutas Predeterminadas a Google Maps y modo offline.',
         imagen: '/manual/mi-ruta-mapa.png',
         videoTutorial: {
             titulo: 'Operación diaria en Mi Ruta de Reparto',
@@ -130,6 +130,10 @@ export const SECCIONES_MANUAL = [
             {
                 subtitulo: 'Herramientas de Campo, Ruta Multi-Parada y Tracking Público',
                 detalle: '• Orden por Cercanía: numera paradas (#1, #2, #3...) y muestra km aproximados desde Mix Point.\n• Salir con Ruta: botón superior para pasar en bloque tus pedidos de Pendiente / En Prep. a En Camino.\n• Tarjeta Táctil: botones grandes de Google Maps, 📞 Llamar directo, WhatsApp ("Saliendo" / "Llegando" con enlace en vivo), 💳 Ver Pago MP, Remito, Etiquetas y Cta. Cte.\n• 🔗 Tracking Público: genera y copia un link (`/seguimiento/:token`) con respaldo compatible con celulares HTTP para que el cliente vea el estado de su entrega.\n• 📡 Cola Offline: si confirmás entrega sin señal, se guarda localmente y se envía al recuperar conexión.'
+            },
+            {
+                subtitulo: 'Organizador por Zona / Día / Horario, Salida de Materiales y Rutas Predeterminadas',
+                detalle: '• Pestaña "🗂️ Organizar": agrupá y filtrá los pedidos por Macro-Zona (Oeste, CABA, Sur, Norte), Día de entrega programado o Franja Horaria (Mañana, Mediodía, Tarde). Permite programación individual o en lote y abrir directo tramos de Google Maps.\n• Pestaña "📦 Salida de Materiales": planilla consolidada con kilos exactos por producto a subir a la camioneta, separación Pendiente vs En Camino, alertas de stock, detalle por remito, checklist diario y copia rápida para WhatsApp de Depósito.\n• Pestaña "🧭 Rutas Predeterminadas": guardá recorridos habituales por zona/día/horario con paradas fijas o enlaces de Google Maps y cargalos con 1 clic en tramos automáticos de hasta 10 paradas.'
             }
         ],
         tips: [
