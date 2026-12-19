@@ -46,8 +46,9 @@ export default function PagosMercadoPago() {
     useEffect(() => {
         cargarPagos(false);
         const timer = setInterval(() => {
+            if (document.hidden || !navigator.onLine) return;
             cargarPagos(true);
-        }, 15000);
+        }, 45000);
         return () => clearInterval(timer);
     }, [cargarPagos]);
 

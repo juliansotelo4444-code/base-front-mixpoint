@@ -7,6 +7,8 @@ import { IconClose } from './Icons';
 const AVAILABLE_SHORTCUTS = [
     { to: '/pedidos-web', label: 'Pedidos Web', icon: '🛒' },
     { to: '/remitos', label: 'Remitos', icon: '📄' },
+    { to: '/logistica', label: 'Organización Logística', icon: '🗂️' },
+    { to: '/mi-ruta', label: 'Mi Ruta de Reparto', icon: '🚚' },
     { to: '/catalogo-flyers', label: 'Catálogo y Flyers', icon: '🖼️' },
     { to: '/productos', label: 'Productos y Stock', icon: '📦' },
     { to: '/recepciones', label: 'Recepción mercadería', icon: '📥' },

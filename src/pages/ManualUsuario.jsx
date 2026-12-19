@@ -174,7 +174,7 @@ export default function ManualUsuario() {
                         type="text"
                         value={busqueda}
                         onChange={(e) => setBusqueda(e.target.value)}
-                        placeholder="Buscar módulo, novedad, Jarvis, Push, Ruta..."
+                        placeholder="Buscar módulo, Zonas, Materiales, Rutas, Jarvis, Push..."
                         className="form-control"
                         style={{
                             width: '100%',

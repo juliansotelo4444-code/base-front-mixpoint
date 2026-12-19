@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import api from '../services/api';
@@ -10,9 +10,18 @@ import TrackingDespachoModal from '../components/TrackingDespachoModal';
 import RemitoImprimible from '../components/RemitoImprimible';
 import ActiveOrdersMap from '../components/ActiveOrdersMap';
 import { formatearFecha } from '../utils/fechas';
-import { getFranjaInfo } from '../utils/geocoding';
+import { getFranjaInfo, ZONAS_MACRO, FRANJAS_HORARIAS, clasificarMacroZona } from '../utils/geocoding';
+import { getLocalOrderById } from '../db/localDb';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
+
+function sinAcentos(str) {
+    return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
 
 function formatWhatsAppLink(telefono, clienteNombre, remitoNumero) {
     if (!telefono) return null;
@@ -36,6 +45,9 @@ export default function DepositoKanban() {
     const [notificacion, setNotificacion] = useState(null); // { tipo: 'info' | 'error' | 'success', texto: '' }
     const [arrastrandoId, setArrastrandoId] = useState(null);
     const [filtroTexto, setFiltroTexto] = useState('');
+    const [filtroZona, setFiltroZona] = useState('');
+    const [filtroFranja, setFiltroFranja] = useState('');
+    const [soloMios, setSoloMios] = useState(false);
     const [tabColumnaMobile, setTabColumnaMobile] = useState('todas');
     const [vistaActual, setVistaActual] = useState('kanban'); // 'kanban' | 'mapa'
 
@@ -44,6 +56,32 @@ export default function DepositoKanban() {
     const [etiquetaModalRemito, setEtiquetaModalRemito] = useState(null);
     const [trackingModalPedido, setTrackingModalPedido] = useState(null);
     const [remitoParaVer, setRemitoParaVer] = useState(null);
+    const procesandoRef = useRef(new Set());
+    const lastLocalMutationRef = useRef(0);
+    const socketTimerRef = useRef(null);
+    const toastTimerRef = useRef(null);
+
+    function moverEnColumnasLocal(prevCols, pedidoId, destino, patch = {}) {
+        const idNum = Number(pedidoId);
+        let encontrado = null;
+        const limpio = {
+            pendiente: prevCols.pendiente.filter((p) => {
+                if (Number(p.id) === idNum) { encontrado = p; return false; }
+                return true;
+            }),
+            armando: prevCols.armando.filter((p) => {
+                if (Number(p.id) === idNum) { encontrado = p; return false; }
+                return true;
+            }),
+            listo: prevCols.listo.filter((p) => {
+                if (Number(p.id) === idNum) { encontrado = p; return false; }
+                return true;
+            })
+        };
+        if (!encontrado || !limpio[destino]) return prevCols;
+        limpio[destino] = [...limpio[destino], { ...encontrado, ...patch }];
+        return limpio;
+    }
 
     // Cargar tablero desde API
     const cargarTablero = useCallback(async () => {
@@ -61,12 +99,14 @@ export default function DepositoKanban() {
 
     useEffect(() => {
         cargarTablero();
+        return () => {
+            if (socketTimerRef.current) clearTimeout(socketTimerRef.current);
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        };
     }, [cargarTablero]);
 
-    // Manejar eventos de Socket.io en tiempo real
+    // Manejar eventos de Socket.io en tiempo real (con debounce y filtro de eco propio)
     const handleEventoSocket = useCallback(async (evento, payload) => {
-        console.log(`📡 [Socket Evento] ${evento}`, payload);
-        // Mostrar notificación toast no intrusiva
         if (evento === 'remito:asignado') {
             mostrarToast(`⚡ Pedido #${payload.numero} tomado por ${payload.operario_nombre}`, 'info');
         } else if (evento === 'remito:creado') {
@@ -81,43 +121,72 @@ export default function DepositoKanban() {
                 setRemitoParaVer(data);
             } catch {}
         }
-        // Refrescar estado del tablero
-        cargarTablero();
+        if (Date.now() - lastLocalMutationRef.current < 1200) return;
+        if (socketTimerRef.current) clearTimeout(socketTimerRef.current);
+        socketTimerRef.current = setTimeout(() => {
+            cargarTablero();
+        }, 400);
     }, [cargarTablero, remitoParaVer?.id]);
 
     const { conectado } = useKanbanSocket(handleEventoSocket);
 
     function mostrarToast(texto, tipo = 'info') {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setNotificacion({ texto, tipo });
-        setTimeout(() => {
+        toastTimerRef.current = setTimeout(() => {
             setNotificacion(null);
+            toastTimerRef.current = null;
         }, 4500);
     }
 
-    // Tomar pedido (Control Atómico de Concurrencia)
+    // Tomar pedido (Control Atómico de Concurrencia + actualización optimista)
     async function handleTomarPedido(pedido) {
+        const key = `tomar-${pedido.id}`;
+        if (procesandoRef.current.has(key)) return;
+        procesandoRef.current.add(key);
+        const snapshot = columnas;
+        setColumnas((prev) => moverEnColumnasLocal(prev, pedido.id, 'armando', {
+            estado: 'en_preparacion',
+            operario_asignado_id: usuario?.id,
+            operario_nombre: usuario?.nombre
+        }));
         try {
             await api.post(`/deposito/remitos/${pedido.id}/tomar`);
+            lastLocalMutationRef.current = Date.now();
             mostrarToast(`Tomaste el pedido #${pedido.numero}. ¡A armar! 🚀`, 'success');
-            cargarTablero();
         } catch (err) {
+            setColumnas(snapshot);
             if (err.response?.status === 409) {
                 mostrarToast(`⚠️ CONFLICTO: ${err.response.data.error}`, 'error');
             } else {
                 mostrarToast(err.response?.data?.error || 'No se pudo tomar el pedido.', 'error');
             }
             cargarTablero();
+        } finally {
+            procesandoRef.current.delete(key);
         }
     }
 
-    // Liberar pedido
+    // Liberar pedido (actualización optimista)
     async function handleLiberarPedido(pedido) {
+        const key = `liberar-${pedido.id}`;
+        if (procesandoRef.current.has(key)) return;
+        procesandoRef.current.add(key);
+        const snapshot = columnas;
+        setColumnas((prev) => moverEnColumnasLocal(prev, pedido.id, 'pendiente', {
+            estado: 'pendiente',
+            operario_asignado_id: null,
+            operario_nombre: null
+        }));
         try {
             await api.post(`/deposito/remitos/${pedido.id}/liberar`);
+            lastLocalMutationRef.current = Date.now();
             mostrarToast(`Pedido #${pedido.numero} liberado al depósito.`, 'info');
-            cargarTablero();
         } catch (err) {
+            setColumnas(snapshot);
             mostrarToast(err.response?.data?.error || 'No se pudo liberar el pedido.', 'error');
+        } finally {
+            procesandoRef.current.delete(key);
         }
     }
 
@@ -137,12 +206,26 @@ export default function DepositoKanban() {
         setArrastrandoId(null);
         if (!remitoId) return;
 
+        const key = `drop-${remitoId}`;
+        if (procesandoRef.current.has(key)) return;
+        procesandoRef.current.add(key);
+
+        const nuevoEstado = columnaDestino === 'listo' ? 'en_camino' : columnaDestino === 'armando' ? 'en_preparacion' : 'pendiente';
+        const snapshot = columnas;
+        setColumnas((prev) => moverEnColumnasLocal(prev, remitoId, columnaDestino, {
+            estado: nuevoEstado,
+            ...(columnaDestino === 'pendiente' ? { operario_asignado_id: null, operario_nombre: null } : {})
+        }));
+
         try {
             await api.put(`/deposito/remitos/${remitoId}/mover-columna`, { destino: columnaDestino });
+            lastLocalMutationRef.current = Date.now();
             mostrarToast(`Pedido movido a ${columnaDestino.toUpperCase()}`, 'success');
-            cargarTablero();
         } catch (err) {
+            setColumnas(snapshot);
             mostrarToast(err.response?.data?.error || 'Error al mover pedido.', 'error');
+        } finally {
+            procesandoRef.current.delete(key);
         }
     };
 
@@ -163,34 +246,57 @@ export default function DepositoKanban() {
         }
     };
 
-    // Acciones Batch
+    // Acciones Batch (optimistas con rollback)
     async function handleBatchCambiarEstado(destino) {
-        if (!seleccionados.length) return;
+        if (!seleccionados.length || procesandoRef.current.has('batch')) return;
+        procesandoRef.current.add('batch');
+        const idsBatch = [...seleccionados];
+        const snapshot = columnas;
+        const nuevoEstado = destino === 'listo' ? 'en_camino' : destino === 'armando' ? 'en_preparacion' : 'pendiente';
+        setColumnas((prev) => {
+            let next = prev;
+            for (const id of idsBatch) {
+                next = moverEnColumnasLocal(next, id, destino, { estado: nuevoEstado });
+            }
+            return next;
+        });
+        setSeleccionados([]);
+
         try {
             await api.post('/deposito/batch/cambiar-estado', {
-                remito_ids: seleccionados,
+                remito_ids: idsBatch,
                 destino
             });
-            mostrarToast(`${seleccionados.length} pedidos actualizados con éxito.`, 'success');
-            setSeleccionados([]);
-            cargarTablero();
+            lastLocalMutationRef.current = Date.now();
+            mostrarToast(`${idsBatch.length} pedidos actualizados con éxito.`, 'success');
         } catch (err) {
+            setColumnas(snapshot);
+            setSeleccionados(idsBatch);
             mostrarToast(err.response?.data?.error || 'Error en operación por lote.', 'error');
+        } finally {
+            procesandoRef.current.delete('batch');
         }
     }
 
-    // Filtrar pedidos según buscador
-    const filtrarLista = (lista) => {
-        if (!filtroTexto.trim()) return lista;
-        const q = filtroTexto.toLowerCase();
-        return lista.filter(
-            (p) =>
-                (p.numero && p.numero.toLowerCase().includes(q)) ||
-                (p.cliente_nombre && p.cliente_nombre.toLowerCase().includes(q)) ||
-                (p.transportista && p.transportista.toLowerCase().includes(q)) ||
-                (p.operario_nombre && p.operario_nombre.toLowerCase().includes(q))
+    // Filtrar pedidos según buscador, zona, franja y asignación
+    const hayFiltrosKanban = Boolean(filtroTexto.trim() || filtroZona || filtroFranja || soloMios);
+    const qNorm = sinAcentos(filtroTexto);
+
+    const filtrarLista = (lista) => lista.filter((p) => {
+        if (filtroZona && clasificarMacroZona(p) !== filtroZona) return false;
+        if (filtroFranja && (p.franja_horaria || '') !== filtroFranja) return false;
+        if (soloMios && Number(p.operario_asignado_id) !== Number(usuario?.id)) return false;
+        if (!qNorm) return true;
+        return (
+            sinAcentos(p.numero).includes(qNorm) ||
+            sinAcentos(p.cliente_nombre).includes(qNorm) ||
+            sinAcentos(p.transportista).includes(qNorm) ||
+            sinAcentos(p.operario_nombre).includes(qNorm) ||
+            sinAcentos(p.direccion_entrega).includes(qNorm) ||
+            sinAcentos(p.zona_entrega).includes(qNorm) ||
+            sinAcentos(p.cliente_localidad).includes(qNorm)
         );
-    };
+    });
 
     const configColumnas = [
         {
@@ -308,17 +414,65 @@ export default function DepositoKanban() {
                         </button>
                     </div>
                     {vistaActual === 'kanban' && (
-                        <input
-                            type="text"
-                            placeholder="🔍 Buscar remito, cliente, operario..."
-                            value={filtroTexto}
-                            onChange={(e) => setFiltroTexto(e.target.value)}
-                            className="input"
-                            style={{ width: 240, fontSize: 13 }}
-                        />
+                        <>
+                            <input
+                                type="text"
+                                placeholder="🔍 Buscar remito, cliente, zona..."
+                                value={filtroTexto}
+                                onChange={(e) => setFiltroTexto(e.target.value)}
+                                className="input"
+                                style={{ width: 220, fontSize: 13 }}
+                            />
+                            <select
+                                value={filtroZona}
+                                onChange={(e) => setFiltroZona(e.target.value)}
+                                style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--color-border-strong)', fontSize: 12.5 }}
+                                title="Filtrar por macro-zona"
+                            >
+                                <option value="">Todas las zonas</option>
+                                {ZONAS_MACRO.map((z) => (
+                                    <option key={z} value={z}>📍 {z}</option>
+                                ))}
+                            </select>
+                            <select
+                                value={filtroFranja}
+                                onChange={(e) => setFiltroFranja(e.target.value)}
+                                style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--color-border-strong)', fontSize: 12.5 }}
+                                title="Filtrar por franja horaria"
+                            >
+                                <option value="">Todas las franjas</option>
+                                {FRANJAS_HORARIAS.map((f) => (
+                                    <option key={f.value} value={f.value}>{f.label}</option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${soloMios ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setSoloMios((prev) => !prev)}
+                                style={{ fontWeight: 700, fontSize: 12.5 }}
+                                title="Ver solo pedidos tomados por mí"
+                            >
+                                👤 Solo los míos
+                            </button>
+                            {hayFiltrosKanban && (
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => {
+                                        setFiltroTexto('');
+                                        setFiltroZona('');
+                                        setFiltroFranja('');
+                                        setSoloMios(false);
+                                    }}
+                                    style={{ color: 'var(--color-danger)', fontWeight: 700, fontSize: 12.5 }}
+                                >
+                                    ✕ Limpiar
+                                </button>
+                            )}
+                        </>
                     )}
                     <Link
-                        to="/mi-ruta?vista=materiales"
+                        to="/logistica?vista=materiales"
                         className="btn btn-secondary btn-sm"
                         style={{ textDecoration: 'none', fontWeight: 700, borderColor: '#1A382B', color: '#1A382B' }}
                         title="Ver salida consolidada de materiales y picking"
@@ -403,6 +557,7 @@ export default function DepositoKanban() {
                 }}>
                     {configColumnas.filter(col => tabColumnaMobile === 'todas' || col.key === tabColumnaMobile).map((col) => {
                         const lista = filtrarLista(columnas[col.key] || []);
+                        const totalBultos = lista.reduce((acc, p) => acc + (Number(p.bultos) || 1), 0);
 
                         return (
                             <div
@@ -439,6 +594,21 @@ export default function DepositoKanban() {
                                         </div>
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <span
+                                            style={{
+                                                background: 'var(--color-surface)',
+                                                color: 'var(--color-text-muted)',
+                                                border: '1px solid var(--color-border)',
+                                                padding: '2px 7px',
+                                                borderRadius: 12,
+                                                fontSize: 11,
+                                                fontWeight: 700,
+                                                whiteSpace: 'nowrap'
+                                            }}
+                                            title="Total de bultos en esta columna"
+                                        >
+                                            📦 {totalBultos} bultos
+                                        </span>
                                         <span style={{
                                             background: col.badgeBg,
                                             color: col.badgeColor,
@@ -661,8 +831,16 @@ export default function DepositoKanban() {
                                                         <button
                                                             className="btn btn-secondary"
                                                             onClick={async () => {
-                                                                const { data } = await api.client.get(`/remitos/${pedido.id}`, { params: { _t: Date.now() } });
-                                                                setRemitoParaVer(data);
+                                                                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                                                                    setRemitoParaVer((await getLocalOrderById(pedido.id)) || pedido);
+                                                                    return;
+                                                                }
+                                                                try {
+                                                                    const { data } = await api.client.get(`/remitos/${pedido.id}`, { params: { _t: Date.now() } });
+                                                                    setRemitoParaVer(data);
+                                                                } catch {
+                                                                    setRemitoParaVer((await getLocalOrderById(pedido.id)) || pedido);
+                                                                }
                                                             }}
                                                             style={{ fontSize: 11.5, padding: '4px 8px' }}
                                                             title="Ver Remito completo"
@@ -694,8 +872,16 @@ export default function DepositoKanban() {
                                                         <button
                                                             className="btn btn-secondary"
                                                             onClick={async () => {
-                                                                const { data } = await api.client.get(`/remitos/${pedido.id}`);
-                                                                setEtiquetaModalRemito(data);
+                                                                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                                                                    setEtiquetaModalRemito((await getLocalOrderById(pedido.id)) || pedido);
+                                                                    return;
+                                                                }
+                                                                try {
+                                                                    const { data } = await api.client.get(`/remitos/${pedido.id}`);
+                                                                    setEtiquetaModalRemito(data);
+                                                                } catch {
+                                                                    setEtiquetaModalRemito((await getLocalOrderById(pedido.id)) || pedido);
+                                                                }
                                                             }}
                                                             style={{ fontSize: 11.5, padding: '4px 8px' }}
                                                             title="Imprimir etiquetas de despacho"

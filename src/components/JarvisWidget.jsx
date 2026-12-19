@@ -35,6 +35,8 @@ const FUENTE_BADGES = {
     charla_contextual: { label: '💬 CONVERSACIÓN ERP', bg: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24' }
 };
 
+const SUGERENCIAS_CACHE = new Map();
+
 const SUGERENCIAS_FALLBACK = [
     '¿Cómo viene el día en Mix Point?',
     '¿Cómo vienen los repartos hoy?',
@@ -280,12 +282,19 @@ export default function JarvisWidget() {
         }).catch(() => {});
     }, [usuario?.id]);
 
-    // Cargar sugerencias contextuales según la pantalla actual
+    // Cargar sugerencias contextuales según la pantalla actual (con caché en memoria por ruta)
     useEffect(() => {
         if (!usuario?.id) return;
-        api.get(`/jarvis/sugerencias?ruta=${encodeURIComponent(location.pathname)}`)
+        const ruta = location.pathname;
+        if (SUGERENCIAS_CACHE.has(ruta)) {
+            setSugerenciasCtx(SUGERENCIAS_CACHE.get(ruta));
+            return;
+        }
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        api.get(`/jarvis/sugerencias?ruta=${encodeURIComponent(ruta)}`)
             .then(({ data }) => {
                 if (Array.isArray(data?.sugerencias) && data.sugerencias.length > 0) {
+                    SUGERENCIAS_CACHE.set(ruta, data.sugerencias);
                     setSugerenciasCtx(data.sugerencias);
                 }
             })
@@ -294,9 +303,11 @@ export default function JarvisWidget() {
             });
     }, [location.pathname, usuario?.id]);
 
-    // Alertas periódicas del ERP
+    // Alertas periódicas del ERP (cada 3 min, pausado si la pestaña está oculta o sin red)
     useEffect(() => {
         async function consultarAlertas() {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (typeof navigator !== 'undefined' && !navigator.onLine) return;
             try {
                 const { data } = await api.get('/jarvis/alertas-monitoreo');
                 if (data?.stock_critico?.length > 0) {
@@ -309,7 +320,7 @@ export default function JarvisWidget() {
             }
         }
         consultarAlertas();
-        const interval = setInterval(consultarAlertas, 60000);
+        const interval = setInterval(consultarAlertas, 180000);
         return () => clearInterval(interval);
     }, []);
 
@@ -526,7 +537,8 @@ export default function JarvisWidget() {
         const accion = typeof msg === 'string' ? msg : msg?.accion_sugerida;
         if (!accion) return;
         setAbierto(false);
-        if (accion.includes('Mi Ruta') || accion.includes('Mapa')) navigate('/mi-ruta');
+        if (accion.includes('Logística') || accion.includes('Organiz') || accion.includes('Materiales') || accion.includes('Rutas Predeterminadas')) navigate('/logistica');
+        else if (accion.includes('Mi Ruta') || accion.includes('Mapa')) navigate('/mi-ruta');
         else if (accion.includes('Remitos')) navigate('/remitos');
         else if (accion.includes('Producción') || accion.includes('Insumos')) navigate('/produccion');
         else if (accion.includes('Cuentas') || accion.includes('Clientes')) navigate('/clientes');

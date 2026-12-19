@@ -16,6 +16,8 @@ export default function SyncStatusIndicator() {
     const dropdownRef = useRef(null);
 
     async function cargarEstado() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
         try {
             const { data } = await client.get('/integraciones/sync-status');
             if (data) setStatus(data);
@@ -38,7 +40,7 @@ export default function SyncStatusIndicator() {
 
     useEffect(() => {
         cargarEstado();
-        const interval = setInterval(cargarEstado, 20000);
+        const interval = setInterval(cargarEstado, 90000);
         return () => clearInterval(interval);
     }, []);
 

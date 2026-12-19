@@ -29,7 +29,7 @@ const ESTADOS_MAP = [
 ];
 
 export default function Dashboard() {
-    const { usuario } = useAuth();
+    const { usuario, tienePermiso } = useAuth();
     const { preferences, updatePreferences } = usePreferences();
     const [resumen, setResumen] = useState(null);
     const [evolucion, setEvolucion] = useState(null);
@@ -182,11 +182,62 @@ export default function Dashboard() {
                         </button>
                     </div>
 
-                    <Link to="/remitos" className="btn btn-primary" style={{ textDecoration: 'none' }}>
-                        + Generar remito
-                    </Link>
+                    {tienePermiso('/remitos') && (
+                        <Link to="/remitos?nuevo=1" className="btn btn-primary" style={{ textDecoration: 'none' }}>
+                            + Generar remito
+                        </Link>
+                    )}
                 </div>
             </div>
+
+            {/* ACCESOS OPERATIVOS RÁPIDOS (SEGÚN PERMISOS, 0 REQUESTS EXTRA) */}
+            {(() => {
+                const atajos = [
+                    tienePermiso('/logistica') && { to: '/logistica', label: '🗂️ Organización Logística' },
+                    tienePermiso('/logistica') && { to: '/logistica?vista=materiales', label: '📦 Salida de Materiales' },
+                    tienePermiso('/logistica') && { to: '/logistica?vista=rutas', label: '🧭 Rutas Predeterminadas' },
+                    tienePermiso('/deposito-kanban') && { to: '/deposito-kanban', label: '🏭 Preparación & Despacho' },
+                    tienePermiso('/mi-ruta') && { to: '/mi-ruta', label: '🚚 Mi Ruta' },
+                    tienePermiso('/recepciones') && { to: '/recepciones', label: '📥 Nueva Recepción' }
+                ].filter(Boolean);
+                if (atajos.length === 0) return null;
+                return (
+                    <div
+                        className={`card ${isTactical ? 'tactical-hud-card' : ''}`}
+                        style={{
+                            padding: '10px 14px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                            background: isTactical ? 'rgba(16, 21, 34, 0.9)' : '#FFFFFF'
+                        }}
+                    >
+                        <span
+                            className="text-xs"
+                            style={{
+                                fontWeight: 700,
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.06em',
+                                color: isTactical ? '#FF9800' : 'var(--color-text-muted)',
+                                marginRight: 4
+                            }}
+                        >
+                            Accesos rápidos:
+                        </span>
+                        {atajos.map((a) => (
+                            <Link
+                                key={a.to}
+                                to={a.to}
+                                className="btn btn-secondary btn-sm"
+                                style={{ textDecoration: 'none', fontWeight: 600, fontSize: 12.5, padding: '5px 11px' }}
+                            >
+                                {a.label}
+                            </Link>
+                        ))}
+                    </div>
+                );
+            })()}
 
             {/* SECCIÓN TÁCTICA HUD (SI ESTÁ ACTIVO) */}
             {isTactical && (
@@ -291,7 +342,7 @@ export default function Dashboard() {
                         return (
                             <Link
                                 key={est.key}
-                                to={`/remitos`}
+                                to={`/remitos?estado=${est.key}`}
                                 style={{
                                     textDecoration: 'none',
                                     color: 'inherit',
@@ -340,6 +391,7 @@ export default function Dashboard() {
                         sub={`${resumen.compras_mes.cantidad} recepciones`}
                         accent="accent"
                         isTactical={isTactical}
+                        to={tienePermiso('/recepciones') ? '/recepciones' : undefined}
                     />
                 )}
                 {metricsConfig.gastos && (
@@ -349,6 +401,7 @@ export default function Dashboard() {
                         sub={`${resumen.gastos_mes.cantidad} registros`}
                         accent="danger"
                         isTactical={isTactical}
+                        to={tienePermiso('/gastos') ? '/gastos' : undefined}
                     />
                 )}
                 {(metricsConfig.ventas || metricsConfig.compras || metricsConfig.gastos) && (
@@ -376,6 +429,7 @@ export default function Dashboard() {
                         sub={`${resumen.remitos_pendientes} remitos pendientes`}
                         accent="neutral"
                         isTactical={isTactical}
+                        to={tienePermiso('/productos') ? '/productos' : undefined}
                     />
                 )}
                 {metricsConfig.ventas && (
@@ -385,6 +439,7 @@ export default function Dashboard() {
                         sub={`${resumen.deuda_calle?.clientes_con_deuda || 0} clientes con saldo pendiente`}
                         accent={(resumen.deuda_calle?.total || 0) > 0 ? 'warning' : 'success'}
                         isTactical={isTactical}
+                        to={tienePermiso('/clientes') ? '/clientes?tab=deudores' : undefined}
                     />
                 )}
             </div>
@@ -547,7 +602,20 @@ export default function Dashboard() {
                                 ) : (
                                     <div className="stack gap-xs">
                                         {rentabilidad.alertas_margen_bajo.slice(0, 5).map((a) => (
-                                            <div key={a.id} className="spread text-sm" style={{ padding: '6px 8px', borderRadius: 6, background: isTactical ? 'rgba(239,68,68,0.12)' : '#FEF2F2', border: isTactical ? '1px solid rgba(239,68,68,0.3)' : '1px solid #FECACA' }}>
+                                            <Link
+                                                key={a.id}
+                                                to={`/productos?q=${encodeURIComponent(a.nombre || '')}`}
+                                                className="spread text-sm"
+                                                style={{
+                                                    textDecoration: 'none',
+                                                    color: 'inherit',
+                                                    padding: '6px 8px',
+                                                    borderRadius: 6,
+                                                    background: isTactical ? 'rgba(239,68,68,0.12)' : '#FEF2F2',
+                                                    border: isTactical ? '1px solid rgba(239,68,68,0.3)' : '1px solid #FECACA'
+                                                }}
+                                                title="Ver producto y ajustar precio"
+                                            >
                                                 <div style={{ minWidth: 0 }}>
                                                     <div style={{ fontWeight: 700, color: isTactical ? '#F8FAFC' : '#7F1D1D', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.nombre}</div>
                                                     <div className="text-xs mono muted">Costo {fmtMoney(a.precio_compra)} · Venta {fmtMoney(a.precio_venta)}</div>
@@ -555,7 +623,7 @@ export default function Dashboard() {
                                                 <span className={`mono badge ${Number(a.margen_pct) <= 0 ? 'badge-danger' : 'badge-warning'}`} style={{ fontWeight: 800, flexShrink: 0 }}>
                                                     {a.margen_pct}%
                                                 </span>
-                                            </div>
+                                            </Link>
                                         ))}
                                     </div>
                                 )}
@@ -588,7 +656,15 @@ export default function Dashboard() {
                                         <tbody>
                                             {resumen.productos_bajo_stock.map(p => (
                                                 <tr key={p.id}>
-                                                    <td style={{ color: isTactical ? '#F8FAFC' : 'inherit' }}><strong>{p.nombre}</strong></td>
+                                                    <td style={{ color: isTactical ? '#F8FAFC' : 'inherit' }}>
+                                                        <Link
+                                                            to={`/productos?q=${encodeURIComponent(p.nombre || '')}`}
+                                                            style={{ color: 'inherit', textDecoration: 'none', fontWeight: 700 }}
+                                                            title="Ver producto en Stock"
+                                                        >
+                                                            {p.nombre}
+                                                        </Link>
+                                                    </td>
                                                     <td className="text-right mono"><span className="badge badge-danger">{p.stock_actual} {p.unidad_medida}</span></td>
                                                     <td className="text-right mono" style={{ color: isTactical ? '#CBD5E1' : 'inherit' }}>{p.stock_minimo} {p.unidad_medida}</td>
                                                     <td className="text-right">
@@ -644,6 +720,16 @@ export default function Dashboard() {
                         <div className={`card card-pad card-hover-gold ${isTactical ? 'tactical-hud-card' : ''}`} style={{ background: isTactical ? 'rgba(16, 21, 34, 0.9)' : '#FFFFFF' }}>
                             <h3 style={{ fontSize: 14.5, marginBottom: 10, color: isTactical ? '#FF9800' : 'inherit' }}>Acciones de Depósito</h3>
                             <div className="stack gap-xs">
+                                {tienePermiso('/logistica') && (
+                                    <Link to="/logistica" className="btn btn-secondary btn-sm" style={{ justifyContent: 'flex-start' }}>
+                                        🗂️ Organización Logística y Salida de Materiales
+                                    </Link>
+                                )}
+                                {tienePermiso('/deposito-kanban') && (
+                                    <Link to="/deposito-kanban" className="btn btn-secondary btn-sm" style={{ justifyContent: 'flex-start' }}>
+                                        🏭 Preparación & Despacho (Kanban en vivo)
+                                    </Link>
+                                )}
                                 <Link to="/recepciones" className="btn btn-secondary btn-sm" style={{ justifyContent: 'flex-start' }}>
                                     <IconRecepcion /> Registrar Recepción de Mercadería
                                 </Link>
@@ -662,17 +748,29 @@ export default function Dashboard() {
     );
 }
 
-function StatCard({ label, value, sub, accent, isTactical }) {
-    return (
+function StatCard({ label, value, sub, accent, isTactical, to }) {
+    const cardContent = (
         <div
             className={`card card-pad card-hover-gold ${isTactical ? 'tactical-hud-card' : ''}`}
-            style={{ background: isTactical ? 'rgba(16, 21, 34, 0.9)' : '#FFFFFF' }}
+            style={{ background: isTactical ? 'rgba(16, 21, 34, 0.9)' : '#FFFFFF', height: '100%' }}
         >
-            <p className="text-sm muted" style={{ color: isTactical ? '#94A3B8' : 'inherit' }}>{label}</p>
+            <div className="spread" style={{ gap: 6 }}>
+                <p className="text-sm muted" style={{ color: isTactical ? '#94A3B8' : 'inherit' }}>{label}</p>
+                {to && <span className="text-xs muted" aria-hidden="true">→</span>}
+            </div>
             <p className="mono" style={{ fontSize: 24, fontWeight: 600, margin: '6px 0 4px', color: isTactical ? '#F8FAFC' : 'var(--color-text)' }}>
                 {value}
             </p>
             <p className={`text-sm badge badge-${accent}`}>{sub}</p>
         </div>
     );
+
+    if (to) {
+        return (
+            <Link to={to} style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}>
+                {cardContent}
+            </Link>
+        );
+    }
+    return cardContent;
 }

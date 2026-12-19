@@ -1,8 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Modal from './Modal';
 import client from '../api/client';
+import { exportToCsv } from '../utils/csvExport';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
+
+function normalizarTelefonoWa(raw) {
+    let tel = String(raw || '').replace(/\D/g, '');
+    if (tel.startsWith('0')) tel = tel.slice(1);
+    if (tel.startsWith('15')) tel = '11' + tel.slice(2);
+    if (!tel.startsWith('54') && tel.length >= 10) tel = '549' + tel;
+    return tel;
+}
 
 export default function CuentaCorrienteModal({ entidadTipo, entidad, onClose, onActualizar }) {
     const [movimientos, setMovimientos] = useState([]);
@@ -30,10 +39,9 @@ export default function CuentaCorrienteModal({ entidadTipo, entidad, onClose, on
     }
 
     function abrirWhatsApp() {
-        const tel = (entidad.telefono || '').replace(/[^0-9]/g, '');
+        const tel = normalizarTelefonoWa(entidad.telefono);
         const msg = encodeURIComponent(generarMensajeWhatsApp());
-        const phoneParam = tel ? (tel.startsWith('54') ? tel : (tel.startsWith('9') ? '54' + tel : '549' + tel)) : '';
-        const url = phoneParam ? `https://wa.me/${phoneParam}?text=${msg}` : `https://wa.me/?text=${msg}`;
+        const url = tel.length >= 10 ? `https://wa.me/${tel}?text=${msg}` : `https://wa.me/?text=${msg}`;
         window.open(url, '_blank');
     }
 
@@ -43,23 +51,43 @@ export default function CuentaCorrienteModal({ entidadTipo, entidad, onClose, on
         setTimeout(() => setMensajeCopiado(false), 3000);
     }
 
-    async function cargarMovimientos() {
+    function exportarCsvMovimientos() {
+        const slug = String(entidad.razon_social || entidad.id)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_|_$/g, '');
+        exportToCsv(
+            `cta_cte_${entidadTipo}_${slug || entidad.id}`,
+            ['Fecha', 'Tipo', 'Medio de pago', 'Detalle', 'Monto'],
+            movimientos.map((m) => [
+                m.fecha ? new Date(m.fecha).toLocaleString('es-AR') : '',
+                String(m.tipo || '').toUpperCase(),
+                m.medio_pago || '',
+                m.observaciones || (m.referencia_tipo ? `${m.referencia_tipo} #${m.referencia_id || ''}` : ''),
+                Number(m.monto || 0).toFixed(2).replace('.', ',')
+            ])
+        );
+    }
+
+    const cargarMovimientos = useCallback(async () => {
         setLoading(true);
         try {
-            const { data } = await client.get(`/${rutaEntidad}/${entidad.id}/cuenta-corriente`);
-            setMovimientos(data);
-            const { data: entActualizada } = await client.get(`/${rutaEntidad}/${entidad.id}`);
-            setSaldoActual(Number(entActualizada.saldo_cuenta) || 0);
+            const [movRes, entRes] = await Promise.all([
+                client.get(`/${rutaEntidad}/${entidad.id}/cuenta-corriente`),
+                client.get(`/${rutaEntidad}/${entidad.id}`)
+            ]);
+            setMovimientos(movRes.data || []);
+            setSaldoActual(Number(entRes.data?.saldo_cuenta) || 0);
         } catch (err) {
             console.error('Error cargando cta cte:', err);
         } finally {
             setLoading(false);
         }
-    }
+    }, [rutaEntidad, entidad.id]);
 
     useEffect(() => {
         cargarMovimientos();
-    }, [entidad.id]);
+    }, [cargarMovimientos]);
 
     async function handleRegistrar(e) {
         e.preventDefault();
@@ -206,7 +234,20 @@ export default function CuentaCorrienteModal({ entidadTipo, entidad, onClose, on
                                 </select>
                             </div>
                             <div className="field">
-                                <label>Monto ($) *</label>
+                                <div className="spread" style={{ gap: 6, flexWrap: 'wrap' }}>
+                                    <label>Monto ($) *</label>
+                                    {saldoActual > 0 && (tipo === 'cobro' || tipo === 'pago') && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            onClick={() => setMonto(String(Math.round(saldoActual * 100) / 100))}
+                                            style={{ padding: '1px 6px', fontSize: 11, fontWeight: 700, color: '#047857' }}
+                                            title="Completar con el saldo total pendiente"
+                                        >
+                                            ✓ Saldar total ({fmtMoney(saldoActual)})
+                                        </button>
+                                    )}
+                                </div>
                                 <input
                                     type="number"
                                     step="0.01"
@@ -261,7 +302,7 @@ export default function CuentaCorrienteModal({ entidadTipo, entidad, onClose, on
                         </thead>
                         <tbody>
                             {movimientos.map(m => {
-                                const esPositivo = m.tipo === 'cargo';
+                                const esPositivo = m.tipo === 'cargo' || (m.tipo === 'ajuste' && Number(m.monto) > 0);
                                 const fechaStr = m.fecha ? new Date(m.fecha).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
                                 return (
                                     <tr key={m.id}>
@@ -291,7 +332,15 @@ export default function CuentaCorrienteModal({ entidadTipo, entidad, onClose, on
                     )}
                 </div>
 
-                <div className="row gap-sm" style={{ justifyContent: 'flex-end', borderTop: '1px solid var(--color-border)', paddingTop: 12 }}>
+                <div className="spread" style={{ borderTop: '1px solid var(--color-border)', paddingTop: 12, gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={exportarCsvMovimientos}
+                        disabled={movimientos.length === 0}
+                    >
+                        📥 Exportar CSV
+                    </button>
                     <button type="button" className="btn btn-secondary" onClick={onClose}>
                         Cerrar
                     </button>

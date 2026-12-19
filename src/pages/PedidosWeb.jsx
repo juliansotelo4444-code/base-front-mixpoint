@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import client from '../api/client';
 import Modal from '../components/Modal';
 import RemitoImprimible from '../components/RemitoImprimible';
@@ -87,6 +87,8 @@ export default function PedidosWeb() {
         notas: ''
     });
     const [editItems, setEditItems] = useState([]);
+    const rowKeyRef = useRef(1);
+    const nextRowKey = useCallback(() => `wrow_${rowKeyRef.current++}`, []);
 
     const handleEventoSocket = useCallback((evento, payload) => {
         if (evento === 'pedido_web_nuevo') {
@@ -101,13 +103,22 @@ export default function PedidosWeb() {
     useKanbanSocket(handleEventoSocket);
 
     async function cargarConfigYPedidos(silent = false) {
+        if (silent && typeof document !== 'undefined' && document.hidden) return;
+        if (silent && typeof navigator !== 'undefined' && !navigator.onLine) return;
         if (!silent) setLoading(true);
         setError('');
         try {
+            if (silent) {
+                const pedidosRes = await client.get('/integraciones/pedidos-web');
+                setPedidos(pedidosRes.data.pedidos || []);
+                setOrigen(pedidosRes.data.origen || 'base_de_datos');
+                setUltimaSync(new Date());
+                return;
+            }
             const [cfgRes, pedidosRes, prodsRes] = await Promise.all([
                 client.get('/integraciones/config').catch(() => ({ data: {} })),
                 client.get('/integraciones/pedidos-web'),
-                client.get('/productos').catch(() => ({ data: [] }))
+                client.get('/productos', { params: { compact: 1 } }).catch(() => ({ data: [] }))
             ]);
             setPedidosUrl(cfgRes.data.pedidos_url || '');
             setTempUrl(cfgRes.data.pedidos_url || '');
@@ -123,15 +134,20 @@ export default function PedidosWeb() {
     }
 
     useEffect(() => {
+        let lastSilentFetch = Date.now();
         cargarConfigYPedidos();
 
-        // 1. Polling periódico silencioso cada 15 segundos para asegurar que ningún pedido quede pendiente
+        // 1. Respaldo periódico cada 90s (Socket.IO ya entrega pedidos en vivo)
         const timer = setInterval(() => {
+            if (document.hidden || !navigator.onLine) return;
+            lastSilentFetch = Date.now();
             cargarConfigYPedidos(true);
-        }, 15000);
+        }, 90000);
 
-        // 2. Refresco instantáneo al reenfocar la ventana del navegador
+        // 2. Refresco con throttle mínimo de 60s al volver a enfocar la ventana
         const onFocus = () => {
+            if (!navigator.onLine || Date.now() - lastSilentFetch < 60000) return;
+            lastSilentFetch = Date.now();
             cargarConfigYPedidos(true);
         };
         window.addEventListener('focus', onFocus);
@@ -169,6 +185,7 @@ export default function PedidosWeb() {
                 prodMatch = productos.find(pr => normalizarNombreWeb(pr.nombre) === normItNombre) || null;
             }
             return {
+                _rowKey: nextRowKey(),
                 producto_id: prodMatch ? prodMatch.id : '',
                 codigo: (prodMatch && prodMatch.codigo) || it.codigo || '',
                 nombre: it.nombre || (prodMatch ? prodMatch.nombre : ''),
@@ -183,55 +200,53 @@ export default function PedidosWeb() {
         });
 
         setEditItems(itemsClonados.length > 0 ? itemsClonados : [
-            { producto_id: '', codigo: '', nombre: '', cantidad: 1, unidad_medida: 'kg', precio_unitario: 0, subtotal: 0 }
+            { _rowKey: nextRowKey(), producto_id: '', codigo: '', nombre: '', cantidad: 1, unidad_medida: 'kg', precio_unitario: 0, subtotal: 0 }
         ]);
     }
 
     function cambiarProductoItem(idx, prodId) {
         const prod = productos.find(p => p.id === Number(prodId));
-        const nuevos = [...editItems];
-        if (prod) {
-            const cant = Number(nuevos[idx].cantidad) || 1;
-            const pu = Number(prod.precio_venta) || 0;
-            nuevos[idx] = {
-                ...nuevos[idx],
-                producto_id: prod.id,
-                codigo: prod.codigo,
-                nombre: prod.nombre,
-                unidad_medida: prod.unidad_medida || 'kg',
-                precio_unitario: pu,
-                subtotal: cant * pu
-            };
-        } else {
-            nuevos[idx] = {
-                ...nuevos[idx],
+        setEditItems(prev => prev.map((it, i) => {
+            if (i !== idx) return it;
+            if (prod) {
+                const cant = Number(it.cantidad) || 1;
+                const pu = Number(prod.precio_venta) || 0;
+                return {
+                    ...it,
+                    producto_id: prod.id,
+                    codigo: prod.codigo,
+                    nombre: prod.nombre,
+                    unidad_medida: prod.unidad_medida || 'kg',
+                    precio_unitario: pu,
+                    subtotal: cant * pu
+                };
+            }
+            return {
+                ...it,
                 producto_id: '',
                 codigo: '',
                 precio_unitario: 0,
                 subtotal: 0
             };
-        }
-        setEditItems(nuevos);
+        }));
     }
 
     function cambiarCantidadItem(idx, cant) {
-        const nuevos = [...editItems];
         const nCant = parseFloat(cant) || 0;
-        nuevos[idx].cantidad = cant;
-        nuevos[idx].subtotal = nCant * (Number(nuevos[idx].precio_unitario) || 0);
-        setEditItems(nuevos);
+        setEditItems(prev => prev.map((it, i) => (
+            i !== idx ? it : { ...it, cantidad: cant, subtotal: nCant * (Number(it.precio_unitario) || 0) }
+        )));
     }
 
     function cambiarPrecioItem(idx, precio) {
-        const nuevos = [...editItems];
         const nPrecio = parseFloat(precio) || 0;
-        nuevos[idx].precio_unitario = precio;
-        nuevos[idx].subtotal = (Number(nuevos[idx].cantidad) || 0) * nPrecio;
-        setEditItems(nuevos);
+        setEditItems(prev => prev.map((it, i) => (
+            i !== idx ? it : { ...it, precio_unitario: precio, subtotal: (Number(it.cantidad) || 0) * nPrecio }
+        )));
     }
 
     function agregarItem() {
-        setEditItems([...editItems, { producto_id: '', codigo: '', nombre: '', cantidad: 1, unidad_medida: 'kg', precio_unitario: 0, subtotal: 0 }]);
+        setEditItems(prev => [...prev, { _rowKey: nextRowKey(), producto_id: '', codigo: '', nombre: '', cantidad: 1, unidad_medida: 'kg', precio_unitario: 0, subtotal: 0 }]);
     }
 
     function eliminarItem(idx) {
@@ -239,7 +254,7 @@ export default function PedidosWeb() {
             alert('El pedido debe tener al menos un producto.');
             return;
         }
-        setEditItems(editItems.filter((_, i) => i !== idx));
+        setEditItems(prev => prev.filter((_, i) => i !== idx));
     }
 
     const totalEditado = editItems.reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0);
@@ -841,7 +856,7 @@ export default function PedidosWeb() {
                                     </thead>
                                     <tbody>
                                         {editItems.map((item, idx) => (
-                                            <tr key={idx}>
+                                            <tr key={item._rowKey || idx}>
                                                 <td>
                                                     <select
                                                         value={item.producto_id || ''}
@@ -862,9 +877,8 @@ export default function PedidosWeb() {
                                                             type="text"
                                                             value={item.nombre}
                                                             onChange={e => {
-                                                                const nuevos = [...editItems];
-                                                                nuevos[idx].nombre = e.target.value;
-                                                                setEditItems(nuevos);
+                                                                const val = e.target.value;
+                                                                setEditItems(prev => prev.map((it, i) => (i === idx ? { ...it, nombre: val } : it)));
                                                             }}
                                                             placeholder="Nombre personalizado del producto..."
                                                             style={{ marginTop: 4, width: '100%', fontSize: 12, padding: '4px 6px' }}
@@ -886,9 +900,8 @@ export default function PedidosWeb() {
                                                     <select
                                                         value={item.unidad_medida || 'kg'}
                                                         onChange={e => {
-                                                            const nuevos = [...editItems];
-                                                            nuevos[idx].unidad_medida = e.target.value;
-                                                            setEditItems(nuevos);
+                                                            const val = e.target.value;
+                                                            setEditItems(prev => prev.map((it, i) => (i === idx ? { ...it, unidad_medida: val } : it)));
                                                         }}
                                                         style={{ width: '100%', padding: '6px', fontSize: 13 }}
                                                     >

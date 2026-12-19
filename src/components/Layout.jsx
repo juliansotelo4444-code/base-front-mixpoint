@@ -1,41 +1,94 @@
-import { useState } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import {
     IconDashboard, IconRemito, IconCarrito, IconRecepcion, IconProducto,
     IconClientes, IconProveedores, IconGastos, IconUsuarios, IconLogout,
-    IconMenu, IconClose, IconMix, IconSync, IconBanco, IconReporte, IconFlyer,
+    IconMenu, IconClose, IconMix, IconBanco, IconReporte, IconFlyer,
     IconManual, IconCamion
 } from './Icons';
 import NotificacionesDropdown from './NotificacionesDropdown';
 import JarvisWidget from './JarvisWidget';
 import OfflineBanner from './OfflineBanner';
+import OfflineStatusPill from './OfflineStatusPill';
 import PwaUpdateBanner from './PwaUpdateBanner';
 import PreferenciasModal from './PreferenciasModal';
+import QuickSearchModal from './QuickSearchModal';
 
-const NAV_ITEMS = [
-    { to: '/', label: 'Panel', icon: IconDashboard, end: true },
-    { to: '/remitos', label: 'Remitos', icon: IconRemito },
-    { to: '/mi-ruta', label: 'Mi Ruta de Reparto', icon: IconCamion },
-    { to: '/deposito-kanban', label: 'Preparación & Despacho', icon: IconCamion },
-    { to: '/pagos-mp', label: 'Pagos Mercado Pago', icon: IconBanco },
-    { to: '/pedidos-web', label: 'Pedidos Web', icon: IconCarrito },
-    { to: '/retencion', label: 'Retención y Cupones', icon: IconCarrito },
-    { to: '/catalogo-flyers', label: 'Catálogo y Flyers', icon: IconFlyer },
-    { to: '/carrusel-ofertas', label: 'Carrusel de Ofertas', icon: IconMix },
-    { to: '/recepciones', label: 'Recepción de mercadería', icon: IconRecepcion },
-    { to: '/produccion', label: 'Armado de Mixes', icon: IconMix },
-    { to: '/productos', label: 'Productos y stock', icon: IconProducto },
-    { to: '/clientes', label: 'Clientes', icon: IconClientes },
-    { to: '/conciliacion', label: 'Conciliación Bancaria', icon: IconBanco },
-    { to: '/reportes-diarios', label: 'Reportes 8:00 AM', icon: IconReporte },
-    { to: '/proveedores', label: 'Proveedores', icon: IconProveedores },
-    { to: '/gastos', label: 'Gastos', icon: IconGastos },
-    { to: '/auditoria', label: 'Historial / Auditoría', icon: IconReporte },
-    { to: '/manual', label: 'Manual de Uso', icon: IconManual },
-    { to: '/usuarios', label: 'Usuarios', icon: IconUsuarios, adminOnly: true },
+const NAV_GROUPS = [
+    {
+        id: 'inicio',
+        label: 'Principal',
+        items: [
+            { to: '/', label: 'Panel', icon: IconDashboard, end: true, keywords: 'inicio dashboard resumen kpi ventas balance' }
+        ]
+    },
+    {
+        id: 'ventas_logistica',
+        label: 'Ventas y Logística',
+        items: [
+            { to: '/remitos', label: 'Remitos', icon: IconRemito, keywords: 'pedidos ventas facturas etiquetas a4 repetir' },
+            { to: '/logistica', label: 'Organización Logística', icon: IconRecepcion, keywords: 'zonas horarios salida materiales rutas predeterminadas google maps mapa' },
+            { to: '/deposito-kanban', label: 'Preparación & Despacho', icon: IconCamion, keywords: 'kanban armado picking galpon deposito' },
+            { to: '/mi-ruta', label: 'Mi Ruta de Reparto', icon: IconCamion, keywords: 'chofer repartidor entregas calle mapa hoja de ruta' },
+            { to: '/pedidos-web', label: 'Pedidos Web', icon: IconCarrito, keywords: 'tienda online ecommerce web carrito' }
+        ]
+    },
+    {
+        id: 'deposito_stock',
+        label: 'Depósito e Inventario',
+        items: [
+            { to: '/productos', label: 'Productos y stock', icon: IconProducto, keywords: 'precios listas stock bajo minimo catalogo frutos secos' },
+            { to: '/recepciones', label: 'Recepción de mercadería', icon: IconRecepcion, keywords: 'ingresos compras lotes vencimiento fefo costos' },
+            { to: '/produccion', label: 'Armado de Mixes', icon: IconMix, keywords: 'recetas formulas produccion fraccionamiento' },
+            { to: '/proveedores', label: 'Proveedores', icon: IconProveedores, keywords: 'compras productores importadores' }
+        ]
+    },
+    {
+        id: 'finanzas',
+        label: 'Finanzas y Clientes',
+        items: [
+            { to: '/clientes', label: 'Clientes', icon: IconClientes, keywords: 'dieteticas cuenta corriente deuda saldos cuit' },
+            { to: '/pagos-mp', label: 'Pagos Mercado Pago', icon: IconBanco, keywords: 'mp transferencias cobros entradas salidas qr link' },
+            { to: '/conciliacion', label: 'Conciliación Bancaria', icon: IconBanco, keywords: 'bancos transferencias extracto validar pagos' },
+            { to: '/gastos', label: 'Gastos', icon: IconGastos, keywords: 'egresos fletes combustible caja' },
+            { to: '/reportes-diarios', label: 'Reportes 8:00 AM', icon: IconReporte, keywords: 'excel backup exportacion whatsapp resumen diario' }
+        ]
+    },
+    {
+        id: 'marketing',
+        label: 'Marketing y Catálogo',
+        items: [
+            { to: '/catalogo-flyers', label: 'Catálogo y Flyers', icon: IconFlyer, keywords: 'folletos promos pdf imagenes difusion' },
+            { to: '/carrusel-ofertas', label: 'Carrusel de Ofertas', icon: IconMix, keywords: 'promociones destacados tienda' },
+            { to: '/retencion', label: 'Retención y Cupones', icon: IconCarrito, keywords: 'descuentos recompra fidelizacion clientes' }
+        ]
+    },
+    {
+        id: 'sistema',
+        label: 'Sistema y Ayuda',
+        items: [
+            { to: '/auditoria', label: 'Historial / Auditoría', icon: IconReporte, keywords: 'logs seguridad movimientos cambios' },
+            { to: '/manual', label: 'Manual de Uso', icon: IconManual, keywords: 'ayuda guia tutorial video instrucciones' },
+            { to: '/usuarios', label: 'Usuarios', icon: IconUsuarios, adminOnly: true, keywords: 'permisos roles contraseñas equipo' }
+        ]
+    }
 ];
+
+const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, groupId: g.id, groupLabel: g.label })));
+
+const SIDEBAR_COLLAPSED_KEY = 'mixpoint_sidebar_collapsed';
+
+function leerGruposColapsados() {
+    try {
+        const raw = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
 
 export default function Layout() {
     const { usuario, logout, tienePermiso } = useAuth();
@@ -45,6 +98,67 @@ export default function Layout() {
 
     const [menuAbierto, setMenuAbierto] = useState(false);
     const [modalPrefsAbierto, setModalPrefsAbierto] = useState(false);
+    const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+    const [collapsedGroups, setCollapsedGroups] = useState(leerGruposColapsados);
+    const [esMovil, setEsMovil] = useState(() => (
+        typeof window !== 'undefined' && window.matchMedia('(max-width: 991px)').matches
+    ));
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+        const mq = window.matchMedia('(max-width: 991px)');
+        const onChange = (e) => setEsMovil(e.matches);
+        setEsMovil(mq.matches);
+        if (mq.addEventListener) mq.addEventListener('change', onChange);
+        else mq.addListener(onChange);
+        return () => {
+            if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+            else mq.removeListener(onChange);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const onKeyDown = (e) => {
+            if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'k') {
+                e.preventDefault();
+                setQuickSearchOpen((prev) => !prev);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
+
+    // Expandir automáticamente el grupo al que pertenece la ruta actual
+    useEffect(() => {
+        const activeGroup = NAV_GROUPS.find((g) =>
+            g.items.some((item) => (item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)))
+        );
+        if (!activeGroup) return;
+        setCollapsedGroups((prev) => {
+            if (!prev[activeGroup.id]) return prev;
+            const next = { ...prev, [activeGroup.id]: false };
+            try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, JSON.stringify(next)); } catch {}
+            return next;
+        });
+    }, [location.pathname]);
+
+    function toggleGroup(groupId) {
+        setCollapsedGroups((prev) => {
+            const next = { ...prev, [groupId]: !prev[groupId] };
+            try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, JSON.stringify(next)); } catch {}
+            return next;
+        });
+    }
+
+    const visibleGroups = useMemo(() => (
+        NAV_GROUPS.map((g) => ({
+            ...g,
+            items: g.items.filter((item) => (
+                item.adminOnly ? usuario?.rol === 'admin' : tienePermiso(item.to)
+            ))
+        })).filter((g) => g.items.length > 0)
+    ), [usuario?.rol, tienePermiso]);
 
     const highVisibility = Boolean(preferences?.highVisibility);
 
@@ -108,6 +222,24 @@ export default function Layout() {
                     </div>
                 </div>
                 <div className="row gap-xs" style={{ alignItems: 'center' }}>
+                    {esMovil && <OfflineStatusPill compact />}
+                    <button
+                        type="button"
+                        onClick={() => setQuickSearchOpen(true)}
+                        style={{
+                            background: 'transparent',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            color: 'var(--color-text-on-dark)',
+                            borderRadius: 6,
+                            cursor: 'pointer',
+                            fontSize: 13,
+                            padding: '3px 7px'
+                        }}
+                        title="Buscador rápido (Ctrl+K)"
+                        aria-label="Abrir buscador rápido"
+                    >
+                        🔍
+                    </button>
                     <button
                         type="button"
                         onClick={toggleHighVisibility}
@@ -140,7 +272,7 @@ export default function Layout() {
                     >
                         ⚙️
                     </button>
-                    <NotificacionesDropdown />
+                    {esMovil && <NotificacionesDropdown />}
                     <div className="user-avatar-pill" title={usuario?.nombre || 'Usuario'}>
                         {(usuario?.nombre || 'U').charAt(0).toUpperCase()}
                     </div>
@@ -213,32 +345,43 @@ export default function Layout() {
                         </div>
                     )}
 
-                    <div style={{
-                        fontSize: 10.5,
-                        fontWeight: 700,
-                        letterSpacing: '0.08em',
-                        color: 'var(--color-text-on-dark-muted)',
-                        padding: '4px 14px 8px 14px',
-                        textTransform: 'uppercase'
-                    }}>
-                        Módulos Generales
-                    </div>
-
-                    {NAV_ITEMS.filter(item => {
-                        if (item.adminOnly) return usuario?.rol === 'admin';
-                        return tienePermiso(item.to);
-                    }).map(({ to, label, icon: Icon, end }) => (
-                        <NavLink
-                            key={to}
-                            to={to}
-                            end={end}
-                            onClick={cerrarMenu}
-                            className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
-                        >
-                            <Icon />
-                            <span>{label}</span>
-                        </NavLink>
-                    ))}
+                    {visibleGroups.map((group) => {
+                        const isCollapsed = Boolean(collapsedGroups[group.id]);
+                        const showHeader = group.id !== 'inicio';
+                        return (
+                            <div key={group.id} style={{ marginBottom: showHeader ? 6 : 4 }}>
+                                {showHeader && (
+                                    <button
+                                        type="button"
+                                        className="sidebar-group-toggle"
+                                        onClick={() => toggleGroup(group.id)}
+                                        aria-expanded={!isCollapsed}
+                                    >
+                                        <span>{group.label}</span>
+                                        <span className={`sidebar-group-chevron ${isCollapsed ? 'collapsed' : ''}`} aria-hidden="true">
+                                            ▾
+                                        </span>
+                                    </button>
+                                )}
+                                {(!showHeader || !isCollapsed) && (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                        {group.items.map(({ to, label, icon: Icon, end }) => (
+                                            <NavLink
+                                                key={to}
+                                                to={to}
+                                                end={end}
+                                                onClick={cerrarMenu}
+                                                className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
+                                            >
+                                                <Icon />
+                                                <span>{label}</span>
+                                            </NavLink>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
                 </nav>
 
                 <div className="sidebar-footer">
@@ -300,6 +443,15 @@ export default function Layout() {
                     background: 'rgba(17, 20, 29, 0.6)'
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <button
+                            type="button"
+                            className="quick-search-trigger"
+                            onClick={() => setQuickSearchOpen(true)}
+                            title="Buscar módulos, clientes, productos o remitos (Ctrl+K)"
+                        >
+                            <span>🔍 Buscar…</span>
+                            <kbd className="quick-search-kbd">Ctrl+K</kbd>
+                        </button>
                         {preferences?.hudMode === 'tactical' && (
                             <span style={{
                                 fontSize: 11,
@@ -317,6 +469,7 @@ export default function Layout() {
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        {!esMovil && <OfflineStatusPill />}
                         <div style={{ fontSize: 12.5, color: 'var(--color-text-on-dark-muted)', fontWeight: 500, textTransform: 'capitalize' }}>
                             📅 {fechaHoyFormato}
                         </div>
@@ -346,7 +499,7 @@ export default function Layout() {
                         >
                             ⚙️ Preferencias
                         </button>
-                        <NotificacionesDropdown />
+                        {!esMovil && <NotificacionesDropdown />}
                     </div>
                 </div>
 
@@ -362,6 +515,17 @@ export default function Layout() {
             <PreferenciasModal
                 isOpen={modalPrefsAbierto}
                 onClose={() => setModalPrefsAbierto(false)}
+            />
+
+            {/* BUSCADOR RÁPIDO GLOBAL (CTRL+K) */}
+            <QuickSearchModal
+                isOpen={quickSearchOpen}
+                onClose={() => setQuickSearchOpen(false)}
+                navItems={NAV_ITEMS}
+                tienePermiso={tienePermiso}
+                usuario={usuario}
+                toggleHighVisibility={toggleHighVisibility}
+                highVisibility={highVisibility}
             />
 
             {/* BARRA INFERIOR DE ACCESO RÁPIDO PARA CELULARES */}
@@ -385,16 +549,38 @@ export default function Layout() {
                             <span>Remitos</span>
                         </NavLink>
                     </>
+                ) : usuario?.rol === 'deposito' ? (
+                    <>
+                        <NavLink to="/deposito-kanban" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
+                            <IconCamion />
+                            <span>Depósito</span>
+                        </NavLink>
+                        <NavLink to="/logistica" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
+                            <IconRecepcion />
+                            <span>Logística</span>
+                        </NavLink>
+                        <NavLink to="/productos" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
+                            <IconProducto />
+                            <span>Stock</span>
+                        </NavLink>
+                    </>
                 ) : (
                     <>
                         <NavLink to="/remitos" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
                             <IconRemito />
                             <span>Remitos</span>
                         </NavLink>
-                        <NavLink to="/pedidos-web" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
-                            <IconCarrito />
-                            <span>Pedidos</span>
-                        </NavLink>
+                        {tienePermiso('/logistica') ? (
+                            <NavLink to="/logistica" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
+                                <IconRecepcion />
+                                <span>Logística</span>
+                            </NavLink>
+                        ) : (
+                            <NavLink to="/pedidos-web" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
+                                <IconCarrito />
+                                <span>Pedidos</span>
+                            </NavLink>
+                        )}
                         <NavLink to="/productos" className={({ isActive }) => `bottom-tab ${isActive ? 'active' : ''}`}>
                             <IconProducto />
                             <span>Stock</span>

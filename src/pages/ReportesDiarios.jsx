@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { IconReporte, IconCheck, IconCopy, IconReloj } from '../components/Icons';
+import { getFechaHoyLocal } from '../utils/fechas';
 
 export default function ReportesDiarios() {
     const { usuario } = useAuth();
@@ -9,6 +10,7 @@ export default function ReportesDiarios() {
     const [reportePreview, setReportePreview] = useState(null);
     const [cargando, setCargando] = useState(false);
     const [enviando, setEnviando] = useState(false);
+    const [guardandoConfig, setGuardandoConfig] = useState(false);
     const [descargandoBackup, setDescargandoBackup] = useState(false);
     const [copiado, setCopiado] = useState(false);
     const [feedback, setFeedback] = useState(null);
@@ -97,12 +99,16 @@ export default function ReportesDiarios() {
 
     async function handleGuardarConfig(e) {
         e.preventDefault();
+        if (guardandoConfig) return;
+        setGuardandoConfig(true);
         try {
             await api.post('/reportes/config', config);
             setFeedback({ tipo: 'exito', texto: 'Configuración de canales guardada correctamente.' });
             setTimeout(() => setFeedback(null), 4000);
         } catch (err) {
             setFeedback({ tipo: 'error', texto: 'Error guardando canales: ' + (err.message || '') });
+        } finally {
+            setGuardandoConfig(false);
         }
     }
 
@@ -128,7 +134,7 @@ export default function ReportesDiarios() {
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `MixPoint_Backup_${new Date().toISOString().slice(0, 10)}.xlsx`;
+            a.download = `MixPoint_Backup_${getFechaHoyLocal()}.xlsx`;
             document.body.appendChild(a);
             a.click();
             a.remove();
@@ -458,8 +464,8 @@ export default function ReportesDiarios() {
                             </div>
                         </div>
 
-                        <button type="submit" className="btn btn-primary" style={{ width: '100%', padding: '10px 14px', fontSize: 13, fontWeight: 700 }}>
-                            💾 Guardar Canales de Notificación
+                        <button type="submit" className="btn btn-primary" disabled={guardandoConfig} style={{ width: '100%', padding: '10px 14px', fontSize: 13, fontWeight: 700 }}>
+                            {guardandoConfig ? 'Guardando…' : '💾 Guardar Canales de Notificación'}
                         </button>
                     </form>
                 </div>

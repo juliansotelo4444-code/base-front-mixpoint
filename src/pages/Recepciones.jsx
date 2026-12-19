@@ -3,6 +3,7 @@ import client from '../api/client';
 import Modal from '../components/Modal';
 import ProductPicker from '../components/ProductPicker';
 import { IconPlus, IconBuscar } from '../components/Icons';
+import { getFechaHoyLocal } from '../utils/fechas';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
@@ -13,13 +14,14 @@ export default function Recepciones() {
     const [productos, setProductos] = useState([]);
     const [q, setQ] = useState('');
     const [loading, setLoading] = useState(true);
+    const [guardando, setGuardando] = useState(false);
     const [modalOpen, setModalOpen] = useState(false);
     const [detalle, setDetalle] = useState(null);
     const [error, setError] = useState('');
 
     // Formulario de nueva recepción
     const [proveedorId, setProveedorId] = useState('');
-    const [fecha, setFecha] = useState(new Date().toISOString().slice(0, 10));
+    const [fecha, setFecha] = useState(() => getFechaHoyLocal());
     const [numeroRemitoProveedor, setNumeroRemitoProveedor] = useState('');
     const [numeroFactura, setNumeroFactura] = useState('');
     const [observaciones, setObservaciones] = useState('');
@@ -41,12 +43,18 @@ export default function Recepciones() {
     // Estado para la pestaña de Consulta por Producto con Costo Pagado
     const [prodFiltroId, setProdFiltroId] = useState('');
     const [qHistorial, setQHistorial] = useState('');
+    const [debouncedQHistorial, setDebouncedQHistorial] = useState('');
     const [provFiltroId, setProvFiltroId] = useState('');
     const [desdeFiltro, setDesdeFiltro] = useState('');
     const [hastaFiltro, setHastaFiltro] = useState('');
     const [historialItems, setHistorialItems] = useState([]);
     const [historialMetricas, setHistorialMetricas] = useState(null);
     const [cargandoHistorial, setCargandoHistorial] = useState(false);
+
+    useEffect(() => {
+        const t = setTimeout(() => setDebouncedQHistorial(qHistorial.trim()), 350);
+        return () => clearTimeout(t);
+    }, [qHistorial]);
 
     async function cargarRecepciones() {
         setLoading(true);
@@ -65,7 +73,7 @@ export default function Recepciones() {
         try {
             const params = {};
             if (prodFiltroId) params.producto_id = prodFiltroId;
-            if (qHistorial) params.q = qHistorial;
+            if (debouncedQHistorial) params.q = debouncedQHistorial;
             if (provFiltroId) params.proveedor_id = provFiltroId;
             if (desdeFiltro) params.desde = desdeFiltro;
             if (hastaFiltro) params.hasta = hastaFiltro;
@@ -78,11 +86,11 @@ export default function Recepciones() {
         } finally {
             setCargandoHistorial(false);
         }
-    }, [prodFiltroId, qHistorial, provFiltroId, desdeFiltro, hastaFiltro]);
+    }, [prodFiltroId, debouncedQHistorial, provFiltroId, desdeFiltro, hastaFiltro]);
 
     useEffect(() => {
         client.get('/proveedores', { params: { activo: 1 } }).then(r => setProveedores(r.data)).catch(console.error);
-        client.get('/productos', { params: { activo: 1 } }).then(r => setProductos(r.data)).catch(console.error);
+        client.get('/productos', { params: { activo: 1, compact: 1 } }).then(r => setProductos(r.data)).catch(console.error);
         cargarRecepciones();
     }, []);
 
@@ -95,7 +103,7 @@ export default function Recepciones() {
         : recepciones;
 
     function abrirNuevo() {
-        setProveedorId(''); setFecha(new Date().toISOString().slice(0, 10)); setNumeroRemitoProveedor(''); setNumeroFactura(''); setObservaciones('');
+        setProveedorId(''); setFecha(getFechaHoyLocal()); setNumeroRemitoProveedor(''); setNumeroFactura(''); setObservaciones('');
         setItems([{ producto_id: '', cantidad: '', precio_unitario: '', numero_lote: '', fecha_vencimiento: '' }]);
         setError('');
         setModalOpen(true);
@@ -124,12 +132,14 @@ export default function Recepciones() {
 
     async function guardar(e) {
         e.preventDefault();
+        if (guardando) return;
         setError('');
         const itemsValidos = items.filter(it => it.producto_id && it.cantidad);
         if (!proveedorId || itemsValidos.length === 0) {
             setError('Elegí un proveedor y al menos un producto con cantidad.');
             return;
         }
+        setGuardando(true);
         try {
             await client.post('/recepciones', {
                 proveedor_id: Number(proveedorId), fecha,
@@ -143,9 +153,11 @@ export default function Recepciones() {
             cargarRecepciones();
             cargarHistorialProductos();
             // Actualizar catálogo de productos para reflejar nuevos costos y stocks
-            client.get('/productos', { params: { activo: 1 } }).then(r => setProductos(r.data)).catch(console.error);
+            client.get('/productos', { params: { activo: 1, compact: 1 } }).then(r => setProductos(r.data)).catch(console.error);
         } catch (err) {
             setError(err.response?.data?.error || 'Error al registrar la recepción.');
+        } finally {
+            setGuardando(false);
         }
     }
 
@@ -179,7 +191,7 @@ export default function Recepciones() {
             setRecepcionParaEditar(data);
             setEditRecepcionForm({
                 proveedor_id: String(data.proveedor_id || ''),
-                fecha: data.fecha ? String(data.fecha).slice(0, 10) : new Date().toISOString().slice(0, 10),
+                fecha: data.fecha ? String(data.fecha).slice(0, 10) : getFechaHoyLocal(),
                 numero_remito_proveedor: data.numero_remito_proveedor || '',
                 numero_factura: data.numero_factura || '',
                 observaciones: data.observaciones || ''
@@ -235,7 +247,7 @@ export default function Recepciones() {
             setDetalle(null);
             cargarRecepciones();
             cargarHistorialProductos();
-            client.get('/productos', { params: { activo: 1 } }).then(r => setProductos(r.data)).catch(console.error);
+            client.get('/productos', { params: { activo: 1, compact: 1 } }).then(r => setProductos(r.data)).catch(console.error);
         } catch (err) {
             setErrorEdicion(err.response?.data?.error || err.message || 'Error al guardar la edición.');
         } finally {
@@ -766,7 +778,9 @@ export default function Recepciones() {
 
                         <div className="row gap-sm" style={{ justifyContent: 'flex-end' }}>
                             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>Cancelar</button>
-                            <button type="submit" className="btn btn-primary">Registrar recepción y actualizar stock</button>
+                            <button type="submit" className="btn btn-primary" disabled={guardando}>
+                                {guardando ? 'Registrando…' : 'Registrar recepción y actualizar stock'}
+                            </button>
                         </div>
                     </form>
                 </Modal>

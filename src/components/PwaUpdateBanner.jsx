@@ -11,6 +11,7 @@ export default function PwaUpdateBanner() {
     const [descartado, setDescartado] = useState(false);
     const waitingWorkerRef = useRef(null);
     const reloadingRef = useRef(false);
+    const lastCheckRef = useRef(0);
 
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
@@ -51,11 +52,16 @@ export default function PwaUpdateBanner() {
             }).catch(() => {});
         }
 
-        // 2. Chequeo de /version.json en producción (detecta builds nuevos aunque sw.js no haya cambiado)
-        async function chequearVersionBuild() {
+        // 2. Chequeo de /version.json en producción con throttle de 5 min y pausa en pestañas ocultas
+        async function chequearVersionBuild(forzar = false) {
             if (!import.meta.env.PROD || !CURRENT_BUILD_VERSION) return;
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+            const now = Date.now();
+            if (!forzar && now - lastCheckRef.current < 5 * 60 * 1000) return;
+            lastCheckRef.current = now;
             try {
-                const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+                const res = await fetch(`/version.json?t=${now}`, { cache: 'no-store' });
                 if (!res.ok) return;
                 const data = await res.json();
                 if (data?.version && String(data.version) !== String(CURRENT_BUILD_VERSION)) {
@@ -66,13 +72,17 @@ export default function PwaUpdateBanner() {
             }
         }
 
-        chequearVersionBuild();
-        const interval = setInterval(chequearVersionBuild, 5 * 60 * 1000);
+        chequearVersionBuild(true);
+        const interval = setInterval(() => chequearVersionBuild(false), 30 * 60 * 1000);
+        const onPwaUpdateEvent = () => dispararAviso(null);
+        window.addEventListener('mixpoint-pwa-update', onPwaUpdateEvent);
         const onVisibility = () => {
-            if (document.visibilityState === 'visible') {
-                chequearVersionBuild();
+            if (document.visibilityState === 'visible' && navigator.onLine) {
+                const now = Date.now();
+                if (now - lastCheckRef.current < 5 * 60 * 1000) return;
+                chequearVersionBuild(false);
                 if ('serviceWorker' in navigator) {
-                    navigator.serviceWorker.getRegistration('/sw.js').then((reg) => reg?.update().catch(() => {})).catch(() => {});
+                    navigator.serviceWorker.getRegistration('/').then((reg) => reg?.update().catch(() => {})).catch(() => {});
                 }
             }
         };
@@ -81,6 +91,7 @@ export default function PwaUpdateBanner() {
         return () => {
             active = false;
             clearInterval(interval);
+            window.removeEventListener('mixpoint-pwa-update', onPwaUpdateEvent);
             document.removeEventListener('visibilitychange', onVisibility);
             if (onControllerChange && 'serviceWorker' in navigator) {
                 navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);

@@ -1,11 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import client from '../api/client';
 import Modal from '../components/Modal';
 import { IconPlus, IconBuscar } from '../components/Icons';
+import { getFechaHoyLocal } from '../utils/fechas';
+import { exportToCsv } from '../utils/csvExport';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
-const emptyForm = { categoria_id: '', proveedor_id: '', fecha: new Date().toISOString().slice(0, 10), descripcion: '', monto: '', metodo_pago: 'efectivo', numero_comprobante: '' };
+function getMesAnteriorPrefix(fechaHoy) {
+    const [y, m] = fechaHoy.split('-').map(Number);
+    if (m === 1) return `${y - 1}-12`;
+    return `${y}-${String(m - 1).padStart(2, '0')}`;
+}
 
 export default function Gastos() {
     const [gastos, setGastos] = useState([]);
@@ -13,13 +19,24 @@ export default function Gastos() {
     const [proveedores, setProveedores] = useState([]);
     const [q, setQ] = useState('');
     const [categoriaFiltro, setCategoriaFiltro] = useState('');
+    const [periodoFiltro, setPeriodoFiltro] = useState('mes'); // 'mes' | 'mes_anterior' | 'todos'
     const [loading, setLoading] = useState(true);
     const [modalOpen, setModalOpen] = useState(false);
     const [nuevaCategoriaOpen, setNuevaCategoriaOpen] = useState(false);
     const [nuevaCategoriaNombre, setNuevaCategoriaNombre] = useState('');
-    const [form, setForm] = useState(emptyForm);
+    const [form, setForm] = useState(() => ({
+        categoria_id: '',
+        proveedor_id: '',
+        fecha: getFechaHoyLocal(),
+        descripcion: '',
+        monto: '',
+        metodo_pago: 'efectivo',
+        numero_comprobante: ''
+    }));
     const [editando, setEditando] = useState(null);
     const [error, setError] = useState('');
+    const [guardando, setGuardando] = useState(false);
+    const [guardandoCat, setGuardandoCat] = useState(false);
 
     async function cargar() {
         setLoading(true);
@@ -38,12 +55,48 @@ export default function Gastos() {
     }, []);
     useEffect(() => { cargar(); }, [categoriaFiltro]);
 
-    const filtrados = q ? gastos.filter(g => (g.descripcion || '').toLowerCase().includes(q.toLowerCase()) || (g.numero || '').toLowerCase().includes(q.toLowerCase())) : gastos;
+    const mesActual = getFechaHoyLocal().slice(0, 7);
+    const mesAnterior = getMesAnteriorPrefix(getFechaHoyLocal());
+
+    const gastosPorPeriodo = useMemo(() => {
+        if (periodoFiltro === 'todos') return gastos;
+        const prefix = periodoFiltro === 'mes_anterior' ? mesAnterior : mesActual;
+        return gastos.filter(g => String(g.fecha || '').slice(0, 7) === prefix);
+    }, [gastos, periodoFiltro, mesActual, mesAnterior]);
+
+    const desgloseCategorias = useMemo(() => {
+        const map = new Map();
+        for (const g of gastosPorPeriodo) {
+            const key = String(g.categoria_id || 'sin');
+            const prev = map.get(key) || {
+                id: key,
+                nombre: g.categoria_nombre || 'Sin categoría',
+                total: 0,
+                cantidad: 0
+            };
+            prev.total += Number(g.monto) || 0;
+            prev.cantidad += 1;
+            map.set(key, prev);
+        }
+        return Array.from(map.values()).sort((a, b) => b.total - a.total);
+    }, [gastosPorPeriodo]);
+
+    const filtrados = q
+        ? gastosPorPeriodo.filter(g => (g.descripcion || '').toLowerCase().includes(q.toLowerCase()) || (g.numero || '').toLowerCase().includes(q.toLowerCase()))
+        : gastosPorPeriodo;
     const totalFiltrado = filtrados.reduce((acc, g) => acc + (Number(g.monto) || 0), 0);
 
     function abrirNuevo() {
         setEditando(null);
-        setForm({ ...emptyForm, fecha: new Date().toISOString().slice(0, 10) });
+        setForm({
+            categoria_id: '',
+            proveedor_id: '',
+            fecha: getFechaHoyLocal(),
+            descripcion: '',
+            monto: '',
+            metodo_pago: 'efectivo',
+            numero_comprobante: ''
+        });
         setError('');
         setModalOpen(true);
     }
@@ -53,7 +106,7 @@ export default function Gastos() {
         setForm({
             categoria_id: String(g.categoria_id || ''),
             proveedor_id: g.proveedor_id ? String(g.proveedor_id) : '',
-            fecha: g.fecha ? String(g.fecha).slice(0, 10) : new Date().toISOString().slice(0, 10),
+            fecha: g.fecha ? String(g.fecha).slice(0, 10) : getFechaHoyLocal(),
             descripcion: g.descripcion || '',
             monto: g.monto !== undefined && g.monto !== null ? String(g.monto) : '',
             metodo_pago: g.metodo_pago || 'efectivo',
@@ -65,11 +118,13 @@ export default function Gastos() {
 
     async function guardar(e) {
         e.preventDefault();
+        if (guardando) return;
         setError('');
         if (!form.categoria_id || !form.descripcion || !form.monto) {
             setError('Completá categoría, descripción y monto.');
             return;
         }
+        setGuardando(true);
         try {
             const payload = {
                 ...form,
@@ -86,16 +141,25 @@ export default function Gastos() {
             cargar();
         } catch (err) {
             setError(err.response?.data?.error || 'Error al registrar el gasto.');
+        } finally {
+            setGuardando(false);
         }
     }
 
     async function crearCategoria(e) {
         e.preventDefault();
-        if (!nuevaCategoriaNombre) return;
-        await client.post('/gastos/categorias', { nombre: nuevaCategoriaNombre });
-        setNuevaCategoriaNombre('');
-        setNuevaCategoriaOpen(false);
-        cargarCategorias();
+        if (guardandoCat || !nuevaCategoriaNombre.trim()) return;
+        setGuardandoCat(true);
+        try {
+            await client.post('/gastos/categorias', { nombre: nuevaCategoriaNombre.trim() });
+            setNuevaCategoriaNombre('');
+            setNuevaCategoriaOpen(false);
+            cargarCategorias();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Error al crear la categoría.');
+        } finally {
+            setGuardandoCat(false);
+        }
     }
 
     async function eliminar(g) {
@@ -104,17 +168,83 @@ export default function Gastos() {
         cargar();
     }
 
+    function exportarGastosCsv() {
+        exportToCsv(
+            'gastos_mixpoint',
+            ['Número', 'Fecha', 'Categoría', 'Proveedor', 'Descripción', 'Método de Pago', 'Comprobante', 'Monto'],
+            filtrados.map((g) => [
+                g.numero || '',
+                g.fecha || '',
+                g.categoria_nombre || '',
+                g.proveedor_nombre || '',
+                g.descripcion || '',
+                g.metodo_pago || '',
+                g.numero_comprobante || '',
+                Number(g.monto || 0).toFixed(2).replace('.', ',')
+            ])
+        );
+    }
+
     return (
         <div className="stack gap-lg">
-            <div className="spread page-header">
+            <div className="spread page-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
                     <h1 style={{ fontSize: 26 }}>Gastos generales</h1>
                     <p className="muted text-sm" style={{ marginTop: 4 }}>{filtrados.length} registros · Total: <span className="mono" style={{ fontWeight: 600 }}>{fmtMoney(totalFiltrado)}</span></p>
                 </div>
-                <div className="row gap-sm">
+                <div className="row gap-sm" style={{ flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-secondary" onClick={exportarGastosCsv} disabled={filtrados.length === 0}>
+                        📥 Exportar CSV
+                    </button>
                     <button className="btn btn-secondary" onClick={() => setNuevaCategoriaOpen(true)}>+ Categoría</button>
                     <button className="btn btn-primary" onClick={abrirNuevo}><IconPlus /> Nuevo gasto</button>
                 </div>
+            </div>
+
+            <div className="spread" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                <div style={{ display: 'inline-flex', background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 10, padding: 3, gap: 3 }}>
+                    {[
+                        { key: 'mes', label: '📅 Este mes' },
+                        { key: 'mes_anterior', label: '⏪ Mes anterior' },
+                        { key: 'todos', label: '📑 Todo' }
+                    ].map((p) => (
+                        <button
+                            key={p.key}
+                            type="button"
+                            className={`btn btn-sm ${periodoFiltro === p.key ? 'btn-primary' : 'btn-ghost'}`}
+                            onClick={() => setPeriodoFiltro(p.key)}
+                            style={{ fontWeight: 700 }}
+                        >
+                            {p.label}
+                        </button>
+                    ))}
+                </div>
+                {desgloseCategorias.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flex: 1, justifyContent: 'flex-end' }}>
+                        {desgloseCategorias.map((cat) => {
+                            const activa = String(categoriaFiltro) === String(cat.id);
+                            return (
+                                <button
+                                    key={cat.id}
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => setCategoriaFiltro(activa ? '' : (cat.id === 'sin' ? '' : cat.id))}
+                                    style={{
+                                        background: activa ? 'var(--color-primary)' : 'var(--color-surface)',
+                                        color: activa ? '#FFFFFF' : 'var(--color-text)',
+                                        border: `1px solid ${activa ? 'var(--color-primary)' : 'var(--color-border-strong)'}`,
+                                        fontWeight: 600,
+                                        fontSize: 12,
+                                        padding: '4px 10px'
+                                    }}
+                                    title={activa ? 'Quitar filtro de categoría' : `Filtrar por ${cat.nombre}`}
+                                >
+                                    {cat.nombre}: <span className="mono">{fmtMoney(cat.total)}</span> ({cat.cantidad})
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             <div className="card">
@@ -203,7 +333,9 @@ export default function Gastos() {
                         </div>
                         <div className="row gap-sm" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
                             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>Cancelar</button>
-                            <button type="submit" className="btn btn-primary">Guardar gasto</button>
+                            <button type="submit" className="btn btn-primary" disabled={guardando}>
+                                {guardando ? 'Guardando…' : 'Guardar gasto'}
+                            </button>
                         </div>
                     </form>
                 </Modal>
@@ -218,7 +350,9 @@ export default function Gastos() {
                         </div>
                         <div className="row gap-sm" style={{ justifyContent: 'flex-end' }}>
                             <button type="button" className="btn btn-secondary" onClick={() => setNuevaCategoriaOpen(false)}>Cancelar</button>
-                            <button type="submit" className="btn btn-primary">Crear</button>
+                            <button type="submit" className="btn btn-primary" disabled={guardandoCat}>
+                                {guardandoCat ? 'Creando…' : 'Crear'}
+                            </button>
                         </div>
                     </form>
                 </Modal>

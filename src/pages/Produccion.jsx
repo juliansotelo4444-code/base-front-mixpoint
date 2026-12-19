@@ -24,6 +24,7 @@ export default function Produccion() {
     const [simulacion, setSimulacion] = useState(null);
     const [simulando, setSimulando] = useState(false);
     const [guardando, setGuardando] = useState(false);
+    const [guardandoReceta, setGuardandoReceta] = useState(false);
 
     // Estado para Modal de "Nueva Receta"
     const [modalRecetaOpen, setModalRecetaOpen] = useState(false);
@@ -40,7 +41,7 @@ export default function Produccion() {
         try {
             const [resRecetas, resProd, resHist] = await Promise.all([
                 client.get('/produccion/recetas'),
-                client.get('/productos', { params: { activo: 1 } }),
+                client.get('/productos', { params: { activo: 1, compact: 1 } }),
                 client.get('/produccion/historial')
             ]);
             setRecetas(resRecetas.data);
@@ -150,6 +151,7 @@ export default function Produccion() {
 
     async function handleGuardarReceta(e) {
         e.preventDefault();
+        if (guardandoReceta) return;
         setError('');
 
         const sumaPorcentajes = recetaForm.ingredientes.reduce((acc, ing) => acc + (Number(ing.porcentaje) || 0), 0);
@@ -158,6 +160,7 @@ export default function Produccion() {
             return;
         }
 
+        setGuardandoReceta(true);
         try {
             await client.post('/produccion/recetas', recetaForm);
             setModalRecetaOpen(false);
@@ -165,6 +168,8 @@ export default function Produccion() {
             await cargarDatos();
         } catch (err) {
             setError(err.response?.data?.error || 'Error al guardar la fórmula de receta.');
+        } finally {
+            setGuardandoReceta(false);
         }
     }
 
@@ -560,8 +565,8 @@ export default function Produccion() {
                             <button type="button" className="btn btn-secondary" onClick={() => setModalRecetaOpen(false)}>
                                 Cancelar
                             </button>
-                            <button type="submit" className="btn btn-primary">
-                                Guardar Fórmula
+                            <button type="submit" className="btn btn-primary" disabled={guardandoReceta}>
+                                {guardandoReceta ? 'Guardando…' : 'Guardar Fórmula'}
                             </button>
                         </div>
                     </form>

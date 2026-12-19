@@ -51,4 +51,17 @@ export function obtenerImagenProducto(prod) {
     return prod.imagen || '/catalogo/productos/mixpoint_generico.svg';
 }
 
+export const FALLBACK_PRODUCT_IMG = '/catalogo/ilustraciones/mixpoint_generico.svg';
+
+/**
+ * Evita bucles infinitos de onError si falla tanto la imagen original como el fallback.
+ */
+export function handleProductImgError(e) {
+    const img = e.currentTarget;
+    if (img.dataset.fallbackApplied) return;
+    img.dataset.fallbackApplied = '1';
+    img.onerror = null;
+    img.src = FALLBACK_PRODUCT_IMG;
+}
+
 export default obtenerImagenProducto;

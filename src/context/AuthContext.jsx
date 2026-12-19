@@ -68,13 +68,13 @@ export function AuthProvider({ children }) {
 
         // Permisos por defecto según su rol si no se han especificado permisos personalizados
         if (usuario.rol === 'ventas') {
-            return ['/', '/remitos', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/productos', '/manual'].includes(ruta);
+            return ['/', '/remitos', '/logistica', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/productos', '/manual'].includes(ruta);
         }
         if (usuario.rol === 'deposito') {
-            return ['/', '/deposito-kanban', '/mi-ruta', '/recepciones', '/produccion', '/productos', '/manual'].includes(ruta);
+            return ['/', '/deposito-kanban', '/logistica', '/mi-ruta', '/recepciones', '/produccion', '/productos', '/manual'].includes(ruta);
         }
         if (usuario.rol === 'administracion') {
-            return ['/', '/remitos', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/proveedores', '/gastos', '/conciliacion', '/reportes-diarios', '/productos', '/manual'].includes(ruta);
+            return ['/', '/remitos', '/logistica', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/proveedores', '/gastos', '/conciliacion', '/reportes-diarios', '/productos', '/manual'].includes(ruta);
         }
         if (usuario.rol === 'repartidor') {
             return ['/', '/mi-ruta', '/deposito-kanban', '/remitos', '/pagos-mp', '/clientes', '/manual'].includes(ruta);
@@ -82,6 +82,22 @@ export function AuthProvider({ children }) {
 
         return false;
     }
+
+    // Refrescar permisos del usuario al cargar la app para aplicar migraciones sin obligar re-login
+    useEffect(() => {
+        if (!localStorage.getItem('token')) return undefined;
+        let activo = true;
+        client.get('/auth/me')
+            .then(({ data }) => {
+                if (!activo || !data?.usuario) return;
+                localStorage.setItem('usuario', JSON.stringify(data.usuario));
+                setUsuario(data.usuario);
+            })
+            .catch(() => {});
+        return () => {
+            activo = false;
+        };
+    }, []);
 
     // Comprobar expiración periódica de la sesión de 4 horas
     useEffect(() => {

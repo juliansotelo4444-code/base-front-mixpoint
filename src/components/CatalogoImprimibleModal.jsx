@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { obtenerImagenProducto } from '../utils/imagenProducto';
+import { obtenerImagenProducto, handleProductImgError } from '../utils/imagenProducto';
 import { generarHojasCatalogo } from '../utils/catalogoPaginacion';
 
 const fmtMoney = (n) =>
@@ -643,9 +643,7 @@ export default function CatalogoImprimibleModal({ productos = [], categorias = [
                                                                         src={obtenerImagenProducto(p)}
                                                                         alt={p.nombre}
                                                                         style={{ maxHeight: '100%', maxWidth: '100%', objectFit: 'contain' }}
-                                                                        onError={e => {
-                                                                            e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg';
-                                                                        }}
+                                                                        onError={handleProductImgError}
                                                                     />
                                                                 </div>
 

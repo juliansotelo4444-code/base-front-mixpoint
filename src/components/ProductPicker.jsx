@@ -1,10 +1,20 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { IconBuscar } from './Icons';
 
+function sinAcentos(str) {
+    return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
+
 export default function ProductPicker({ productos = [], value, onChange, placeholder = 'Buscar y seleccionar producto…' }) {
     const [open, setOpen] = useState(false);
     const [search, setSearch] = useState('');
+    const [activeIdx, setActiveIdx] = useState(0);
     const containerRef = useRef(null);
+    const activeItemRef = useRef(null);
 
     // Filtrar inactivos y asegurar no repetidos por ID
     const uniqueProducts = useMemo(() => {
@@ -29,15 +39,26 @@ export default function ProductPicker({ productos = [], value, onChange, placeho
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
-    const filtered = uniqueProducts.filter(p => {
-        if (!search) return true;
-        const s = search.toLowerCase();
-        return (
-            (p.nombre && p.nombre.toLowerCase().includes(s)) ||
-            (p.codigo && p.codigo.toLowerCase().includes(s)) ||
-            (p.categoria_nombre && p.categoria_nombre.toLowerCase().includes(s))
-        );
-    });
+    const searchNorm = useMemo(() => sinAcentos(search), [search]);
+
+    const filtered = useMemo(() => {
+        if (!searchNorm) return uniqueProducts;
+        return uniqueProducts.filter(p => (
+            sinAcentos(p.nombre).includes(searchNorm) ||
+            sinAcentos(p.codigo).includes(searchNorm) ||
+            sinAcentos(p.categoria_nombre).includes(searchNorm)
+        ));
+    }, [uniqueProducts, searchNorm]);
+
+    useEffect(() => {
+        setActiveIdx(0);
+    }, [searchNorm, open]);
+
+    useEffect(() => {
+        if (open && activeItemRef.current) {
+            activeItemRef.current.scrollIntoView({ block: 'nearest' });
+        }
+    }, [activeIdx, open]);
 
     function select(p) {
         onChange(p.id, p);
@@ -45,10 +66,49 @@ export default function ProductPicker({ productos = [], value, onChange, placeho
         setSearch('');
     }
 
+    // Capturar Escape antes de que Modal.jsx lo escuche en bubble phase
+    useEffect(() => {
+        if (!open) return undefined;
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [open]);
+
+    function handleInputKeyDown(e) {
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (filtered.length > 0) setActiveIdx(prev => (prev + 1) % filtered.length);
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (filtered.length > 0) setActiveIdx(prev => (prev - 1 + filtered.length) % filtered.length);
+        } else if (e.key === 'Enter') {
+            if (filtered[activeIdx]) {
+                e.preventDefault();
+                e.stopPropagation();
+                select(filtered[activeIdx]);
+            }
+        }
+    }
+
     return (
         <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
             <div
                 onClick={() => setOpen(!open)}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setOpen(prev => !prev);
+                    }
+                }}
+                tabIndex={0}
+                role="combobox"
+                aria-expanded={open}
                 style={{
                     padding: '8px 12px',
                     borderRadius: 6,
@@ -95,6 +155,7 @@ export default function ProductPicker({ productos = [], value, onChange, placeho
                             placeholder="Escribí para buscar por nombre o código…"
                             value={search}
                             onChange={e => setSearch(e.target.value)}
+                            onKeyDown={handleInputKeyDown}
                             onClick={e => e.stopPropagation()}
                             style={{
                                 width: '100%',
@@ -120,12 +181,22 @@ export default function ProductPicker({ productos = [], value, onChange, placeho
                                 No se encontraron productos activos.
                             </div>
                         ) : (
-                            filtered.map(p => {
+                            filtered.map((p, idx) => {
                                 const isSelected = selectedProduct && selectedProduct.id === p.id;
+                                const isHighlighted = idx === activeIdx;
+                                const stockNum = Number(p.stock_actual) || 0;
+                                const minNum = Number(p.stock_minimo) || 0;
+                                const stockBadgeClass = stockNum <= 0
+                                    ? 'badge-danger'
+                                    : (minNum > 0 && stockNum <= minNum)
+                                        ? 'badge-warning'
+                                        : 'badge-neutral';
                                 return (
                                     <div
                                         key={p.id}
-                                        className={`product-picker-item ${isSelected ? 'selected' : ''}`}
+                                        ref={isHighlighted ? activeItemRef : null}
+                                        className={`product-picker-item ${isSelected || isHighlighted ? 'selected' : ''}`}
+                                        onMouseEnter={() => setActiveIdx(idx)}
                                         onClick={() => select(p)}
                                     >
                                         <div style={{ minWidth: 0, flex: 1, paddingRight: 8 }}>
@@ -148,7 +219,7 @@ export default function ProductPicker({ productos = [], value, onChange, placeho
                                             <div className="mono text-xs" style={{ color: 'var(--color-text-muted)', fontSize: 10.5 }}>
                                                 Costo: ${new Intl.NumberFormat('es-AR').format(p.precio_compra || 0)}
                                             </div>
-                                            <span className={`badge ${p.stock_actual <= 0 ? 'badge-danger' : 'badge-neutral'}`} style={{ fontSize: 10, padding: '1px 6px', marginTop: 2 }}>
+                                            <span className={`badge ${stockBadgeClass}`} style={{ fontSize: 10, padding: '1px 6px', marginTop: 2 }}>
                                                 {p.stock_actual} {p.unidad_medida}
                                             </span>
                                         </div>

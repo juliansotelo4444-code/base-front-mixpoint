@@ -1,10 +1,11 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import Modal from '../components/Modal';
 import ProductPicker from '../components/ProductPicker';
+import ClientPicker from '../components/ClientPicker';
 import RemitoImprimible from '../components/RemitoImprimible';
 import HojaDeRutaModal from '../components/HojaDeRutaModal';
 import VoiceSearchButton from '../components/VoiceSearchButton';
@@ -13,8 +14,11 @@ import MercadoPagoLiveModal from '../components/MercadoPagoLiveModal';
 import LinkPagoMPModal from '../components/LinkPagoMPModal';
 import { IconPlus, IconBuscar } from '../components/Icons';
 import { getFechaHoyLocal, formatearFecha, esFechaDeHoy, esFechaDeEsteMes, getNombreMesActual } from '../utils/fechas';
-import { ZONAS_MACRO, FRANJAS_HORARIAS } from '../utils/geocoding';
+import { ZONAS_MACRO, FRANJAS_HORARIAS, clasificarMacroZona } from '../utils/geocoding';
 import { exportarRemitoAWord } from '../utils/remitoWordExport';
+import { getLocalOrderById, mirrorOrderDetail } from '../db/localDb';
+
+const REMITOS_VISTA_KEY = 'mixpoint_remitos_vista';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
@@ -63,16 +67,33 @@ export function buildWhatsAppLink(remito) {
 }
 
 export default function Remitos() {
-    const { usuario } = useAuth();
+    const { usuario, tienePermiso } = useAuth();
+    const [searchParams, setSearchParams] = useSearchParams();
     const [remitos, setRemitos] = useState([]);
     const [clientes, setClientes] = useState([]);
     const [productos, setProductos] = useState([]);
-    const [q, setQ] = useState('');
-    const [estadoFiltro, setEstadoFiltro] = useState('');
+    const [q, setQ] = useState(() => searchParams.get('q') || '');
+    const [debouncedQ, setDebouncedQ] = useState(() => (searchParams.get('q') || '').trim().toLowerCase());
+    const [estadoFiltro, setEstadoFiltro] = useState(() => searchParams.get('estado') || '');
     const [estadoPagoFiltro, setEstadoPagoFiltro] = useState('');
+    const [zonaFiltro, setZonaFiltro] = useState(() => searchParams.get('zona') || '');
     const [filtroPeriodo, setFiltroPeriodo] = useState('mes'); // 'mes' | 'pendientes' | 'preparacion' | 'camino' | 'entregados' | 'hoy' | 'todos'
-    const [modoVista, setModoVista] = useState('tarjetas'); // 'tarjetas' | 'tabla'
+    const [modoVista, setModoVista] = useState(() => {
+        try {
+            const saved = localStorage.getItem(REMITOS_VISTA_KEY);
+            return saved === 'tabla' || saved === 'tarjetas' ? saved : 'tarjetas';
+        } catch {
+            return 'tarjetas';
+        }
+    });
+    const [remitoDuplicadoOrigen, setRemitoDuplicadoOrigen] = useState(null);
+    const [duplicandoId, setDuplicandoId] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [guardando, setGuardando] = useState(false);
+    const rowKeyRef = useRef(1);
+    const lastLocalMutationRef = useRef(0);
+    const socketTimerRef = useRef(null);
+    const nextRowKey = useCallback(() => `row_${rowKeyRef.current++}`, []);
     const [modalOpen, setModalOpen] = useState(false);
     const [clienteRapidoOpen, setClienteRapidoOpen] = useState(false);
     const [detalle, setDetalle] = useState(null);
@@ -103,7 +124,7 @@ export default function Remitos() {
     const [descuentoPorcentaje, setDescuentoPorcentaje] = useState(0);
     const [tipoDescuento, setTipoDescuento] = useState('porcentaje'); // 'porcentaje' | 'monto'
     const [descuentoMonto, setDescuentoMonto] = useState('');
-    const [items, setItems] = useState([{ producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
+    const [items, setItems] = useState([{ _rowKey: 'row_init', producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
 
     // Formulario de Edición de Remito (Transaccional ACID)
     const [remitoParaEditar, setRemitoParaEditar] = useState(null);
@@ -140,29 +161,42 @@ export default function Remitos() {
     const [guardandoCliente, setGuardandoCliente] = useState(false);
     const [errorClienteRapido, setErrorClienteRapido] = useState('');
 
+    useEffect(() => {
+        try { localStorage.setItem(REMITOS_VISTA_KEY, modoVista); } catch {}
+    }, [modoVista]);
+
+    useEffect(() => {
+        const t = setTimeout(() => setDebouncedQ(q.trim().toLowerCase()), 350);
+        return () => clearTimeout(t);
+    }, [q]);
+
     const cargar = useCallback(async () => {
         setLoading(true);
         try {
+            const hoy = getFechaHoyLocal();
+            const desde = filtroPeriodo === 'todos'
+                ? undefined
+                : `${hoy.slice(0, 7)}-01`;
             const { data } = await client.get('/remitos', {
                 params: {
                     estado: estadoFiltro || undefined,
                     estado_pago: estadoPagoFiltro || undefined,
-                    _t: Date.now()
+                    desde
                 }
             });
-            setRemitos(data);
+            setRemitos(Array.isArray(data) ? data : []);
         } catch (err) {
             console.error('Error al cargar remitos:', err);
         } finally {
             setLoading(false);
         }
-    }, [estadoFiltro, estadoPagoFiltro]);
+    }, [estadoFiltro, estadoPagoFiltro, filtroPeriodo]);
 
     async function cargarClientesYProductos() {
         try {
             const [cRes, pRes] = await Promise.all([
                 client.get('/clientes', { params: { activo: 1 } }),
-                client.get('/productos', { params: { activo: 1 } })
+                client.get('/productos', { params: { activo: 1, compact: 1 } })
             ]);
             setClientes(cRes.data);
             setProductos(pRes.data);
@@ -179,13 +213,23 @@ export default function Remitos() {
         cargar();
     }, [cargar]);
 
+    useEffect(() => () => {
+        if (socketTimerRef.current) clearTimeout(socketTimerRef.current);
+    }, []);
+
     const handleSocketRemito = useCallback(async (evento, payload) => {
         if (!['remito:editado', 'remito:creado', 'remito:estado_cambiado'].includes(evento)) return;
-        cargar();
         const editedId = payload?.id ? Number(payload.id) : null;
+        if (Date.now() - lastLocalMutationRef.current >= 1500) {
+            if (socketTimerRef.current) clearTimeout(socketTimerRef.current);
+            socketTimerRef.current = setTimeout(() => {
+                cargar();
+            }, 500);
+        }
         if (!editedId) return;
 
         if ((detalle && Number(detalle.id) === editedId) || (remitoParaImprimir && Number(remitoParaImprimir.id) === editedId)) {
+            if (Date.now() - lastLocalMutationRef.current < 1500) return;
             try {
                 const { data } = await client.get(`/remitos/${editedId}`, { params: { _t: Date.now() } });
                 setDetalle(prev => (prev && Number(prev.id) === editedId ? data : prev));
@@ -211,10 +255,6 @@ export default function Remitos() {
     const remitosHoy = remitos.filter(r => esFechaDeHoy(r.fecha));
     const remitosHoyActivos = remitosHoy.filter(esRemitoActivo);
     const canceladosHoy = remitosHoy.filter(r => !esRemitoActivo(r));
-    const pendientesHoy = remitosHoy.filter(r => r.estado === 'pendiente');
-    const preparacionHoy = remitosHoy.filter(r => r.estado === 'en_preparacion');
-    const caminoHoy = remitosHoy.filter(r => r.estado === 'en_camino');
-    const entregadosHoy = remitosHoy.filter(r => r.estado === 'entregado');
     const totalMontoHoy = remitosHoyActivos.reduce((acc, r) => acc + (Number(r.total) || 0), 0);
 
     let remitosFiltradosPorPeriodo = remitosMes;
@@ -234,11 +274,26 @@ export default function Remitos() {
         remitosFiltradosPorPeriodo = remitos;
     }
 
-    const remitosFiltrados = q
-        ? remitosFiltradosPorPeriodo.filter(r => (r.cliente_nombre && r.cliente_nombre.toLowerCase().includes(q.toLowerCase())) || (r.numero && r.numero.toLowerCase().includes(q.toLowerCase())))
+    const remitosFiltradosPorZona = zonaFiltro
+        ? remitosFiltradosPorPeriodo.filter(r => clasificarMacroZona(r) === zonaFiltro)
         : remitosFiltradosPorPeriodo;
 
+    const remitosFiltrados = debouncedQ
+        ? remitosFiltradosPorZona.filter(r => (r.cliente_nombre && r.cliente_nombre.toLowerCase().includes(debouncedQ)) || (r.numero && r.numero.toLowerCase().includes(debouncedQ)))
+        : remitosFiltradosPorZona;
+
+    const hayFiltrosActivos = Boolean(q || estadoFiltro || estadoPagoFiltro || zonaFiltro);
+
+    function limpiarFiltros() {
+        setQ('');
+        setDebouncedQ('');
+        setEstadoFiltro('');
+        setEstadoPagoFiltro('');
+        setZonaFiltro('');
+    }
+
     function abrirNuevo() {
+        setRemitoDuplicadoOrigen(null);
         setClienteId('');
         setFecha(getFechaHoyLocal());
         setDireccion('');
@@ -254,9 +309,73 @@ export default function Remitos() {
         setDescuentoPorcentaje(0);
         setTipoDescuento('porcentaje');
         setDescuentoMonto('');
-        setItems([{ producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
+        setItems([{ _rowKey: nextRowKey(), producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
         setError('');
         setModalOpen(true);
+    }
+
+    async function duplicarRemito(r) {
+        if (!r?.id || duplicandoId) return;
+        setDuplicandoId(r.id);
+        setError('');
+        try {
+            let data = null;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                data = (await getLocalOrderById(r.id)) || r;
+            } else {
+                try {
+                    const res = await client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
+                    data = res.data;
+                } catch {
+                    data = (await getLocalOrderById(r.id)) || r;
+                }
+            }
+            const clienteObj = clientes.find(c => Number(c.id) === Number(data.cliente_id)) || null;
+            const descMontoNum = Number(data.descuento_monto) || 0;
+            const descPctNum = Number(data.descuento_porcentaje) || 0;
+            const usaMontoFijo = descMontoNum > 0 && descPctNum === 0;
+
+            setRemitoDuplicadoOrigen(data.numero || `#${data.id}`);
+            setClienteId(data.cliente_id ? String(data.cliente_id) : '');
+            setFecha(getFechaHoyLocal());
+            setDireccion(data.direccion_entrega || clienteObj?.direccion || '');
+            setTransportista(data.transportista || '');
+            setBultosForm(Number(data.bultos) || 1);
+            setPesoKgForm(data.peso_kg !== null && data.peso_kg !== undefined ? String(data.peso_kg) : '');
+            setObservaciones(data.observaciones || '');
+            setFechaEntregaProg('');
+            setFranjaHorariaForm(data.franja_horaria || '');
+            setHorarioEntregaForm(data.horario_entrega || '');
+            setZonaEntregaForm(data.zona_entrega || '');
+            setPermitirSinStock(true);
+            setTipoDescuento(usaMontoFijo ? 'monto' : 'porcentaje');
+            setDescuentoPorcentaje(usaMontoFijo ? 0 : descPctNum);
+            setDescuentoMonto(usaMontoFijo ? String(descMontoNum) : '');
+
+            if (Array.isArray(data.items) && data.items.length > 0) {
+                setItems(data.items.map(it => {
+                    const prod = productos.find(p => Number(p.id) === Number(it.producto_id)) || null;
+                    const cantNum = Number(it.cantidad) || 0;
+                    const precioVigente = prod
+                        ? (calcularPrecioSugerido(prod, cantNum, clienteObj) || Number(it.precio_unitario) || 0)
+                        : (Number(it.precio_unitario) || 0);
+                    return {
+                        _rowKey: nextRowKey(),
+                        producto_id: String(it.producto_id || ''),
+                        cantidad: it.cantidad !== undefined && it.cantidad !== null ? String(it.cantidad) : '',
+                        precio_unitario: String(precioVigente),
+                        unidad_medida: it.unidad_medida || prod?.unidad_medida || 'kg'
+                    };
+                }));
+            } else {
+                setItems([{ _rowKey: nextRowKey(), producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
+            }
+            setModalOpen(true);
+        } catch (err) {
+            alert(err.response?.data?.error || 'No se pudo cargar el remito para repetir.');
+        } finally {
+            setDuplicandoId(null);
+        }
     }
 
     // Sugiere el precio unitario según cliente o cantidad por escala mayorista respetando el Excel base
@@ -291,40 +410,42 @@ export default function Remitos() {
     }
 
     function handleSelectProducto(index, prodId, prod) {
-        const nuevos = [...items];
         const clienteActual = clientes.find(c => c.id === Number(clienteId));
-        nuevos[index] = {
-            ...nuevos[index],
-            producto_id: prodId,
-            unidad_medida: prod?.unidad_medida || 'kg',
-            precio_unitario: calcularPrecioSugerido(prod, nuevos[index].cantidad, clienteActual)
-        };
-        setItems(nuevos);
+        setItems(prev => prev.map((item, idx) => (
+            idx !== index
+                ? item
+                : {
+                    ...item,
+                    producto_id: String(prodId),
+                    unidad_medida: prod?.unidad_medida || 'kg',
+                    precio_unitario: calcularPrecioSugerido(prod, item.cantidad, clienteActual)
+                }
+        )));
     }
 
     function actualizarCantidad(index, cant) {
-        const nuevos = [...items];
-        const prod = productos.find(p => p.id === Number(nuevos[index].producto_id));
         const clienteActual = clientes.find(c => c.id === Number(clienteId));
-        nuevos[index].cantidad = cant;
-        if (prod) {
-            nuevos[index].precio_unitario = calcularPrecioSugerido(prod, cant, clienteActual);
-        }
-        setItems(nuevos);
+        setItems(prev => prev.map((item, idx) => {
+            if (idx !== index) return item;
+            const prod = productos.find(p => p.id === Number(item.producto_id));
+            return {
+                ...item,
+                cantidad: cant,
+                precio_unitario: prod ? calcularPrecioSugerido(prod, cant, clienteActual) : item.precio_unitario
+            };
+        }));
     }
 
     function actualizarPrecioManual(index, precio) {
-        const nuevos = [...items];
-        nuevos[index].precio_unitario = precio;
-        setItems(nuevos);
+        setItems(prev => prev.map((item, idx) => (idx === index ? { ...item, precio_unitario: precio } : item)));
     }
 
     function agregarItem() {
-        setItems([...items, { producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
+        setItems(prev => [...prev, { _rowKey: nextRowKey(), producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg' }]);
     }
 
     function quitarItem(i) {
-        setItems(items.filter((_, idx) => idx !== i));
+        setItems(prev => prev.filter((_, idx) => idx !== i));
     }
 
     // Cálculos de totales con soporte para % y monto fijo en $
@@ -334,15 +455,64 @@ export default function Remitos() {
         : Math.round((subtotalBruto * (Math.max(0, Math.min(100, Number(descuentoPorcentaje) || 0)) / 100)) * 100) / 100;
     const totalFinal = Math.max(0, subtotalBruto - montoDescuento);
 
+    useEffect(() => {
+        const estadoParam = searchParams.get('estado');
+        const zonaParam = searchParams.get('zona');
+        const qParam = searchParams.get('q');
+        const nuevoParam = searchParams.get('nuevo');
+        const clienteIdParam = searchParams.get('cliente_id');
+        const verParam = searchParams.get('ver');
+
+        if (estadoParam !== null) {
+            setEstadoFiltro(estadoParam);
+            setFiltroPeriodo(prev => (['pendientes', 'preparacion', 'camino', 'entregados'].includes(prev) ? 'mes' : prev));
+        }
+        if (zonaParam !== null) {
+            setZonaFiltro(zonaParam);
+        }
+        if (qParam !== null) {
+            setQ(qParam);
+        }
+        if (nuevoParam === '1') {
+            abrirNuevo();
+            if (clienteIdParam && Number.isFinite(Number(clienteIdParam))) {
+                setClienteId(String(clienteIdParam));
+                const cMatch = clientes.find(x => Number(x.id) === Number(clienteIdParam));
+                if (cMatch?.direccion) setDireccion(cMatch.direccion);
+            }
+        }
+        if (verParam && Number.isFinite(Number(verParam))) {
+            verDetalle({ id: Number(verParam) });
+        }
+
+        if (nuevoParam === '1' || verParam || clienteIdParam) {
+            const next = new URLSearchParams(searchParams);
+            next.delete('nuevo');
+            next.delete('cliente_id');
+            next.delete('ver');
+            setSearchParams(next, { replace: true });
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [searchParams]);
+
+    // Completar dirección si ?nuevo=1&cliente_id=X llegó antes que la lista de clientes
+    useEffect(() => {
+        if (!modalOpen || !clienteId || direccion) return;
+        const cMatch = clientes.find(x => Number(x.id) === Number(clienteId));
+        if (cMatch?.direccion) setDireccion(cMatch.direccion);
+    }, [modalOpen, clienteId, clientes, direccion]);
+
     async function guardar(e) {
         e.preventDefault();
+        if (guardando) return;
         setError('');
-        const itemsValidos = items.filter(it => it.producto_id && Number(it.cantidad) > 0);
+        const itemsValidos = items.filter(it => Number(it.producto_id) > 0 && Number(it.cantidad) > 0);
         if (!clienteId || itemsValidos.length === 0) {
             setError('Elegí un cliente y al menos un producto con cantidad válida.');
             return;
         }
 
+        setGuardando(true);
         try {
             const { data } = await client.post('/remitos', {
                 cliente_id: Number(clienteId),
@@ -366,13 +536,23 @@ export default function Remitos() {
                 }))
             });
 
+            lastLocalMutationRef.current = Date.now();
             setModalOpen(false);
-            cargar();
-            // Cargar datos completos para ofrecer inmediatamente Remito A4 o Etiquetas de Despacho
-            const { data: remitoCompleto } = await client.get(`/remitos/${data.id}`);
+            setRemitoDuplicadoOrigen(null);
+            let remitoCompleto = data;
+            if (!Array.isArray(data?.items)) {
+                try {
+                    const resDet = await client.get(`/remitos/${data.id}`);
+                    remitoCompleto = resDet.data;
+                } catch {}
+            }
+            mirrorOrderDetail(remitoCompleto).catch(() => {});
+            setRemitos(prev => [remitoCompleto, ...prev.filter(r => Number(r.id) !== Number(remitoCompleto.id))]);
             setRemitoRecienCreado(remitoCompleto);
         } catch (err) {
             setError(err.response?.data?.error || 'Error al crear el remito.');
+        } finally {
+            setGuardando(false);
         }
     }
 
@@ -402,33 +582,59 @@ export default function Remitos() {
     }
 
     async function verDetalle(r) {
-        const { data } = await client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
-        setDetalle(data);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const local = (await getLocalOrderById(r.id)) || r;
+            setDetalle(local);
+            return;
+        }
+        try {
+            const { data } = await client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
+            setDetalle(data);
+        } catch {
+            setDetalle((await getLocalOrderById(r.id)) || r);
+        }
     }
 
     async function imprimirRemito(id) {
-        const { data } = await client.get(`/remitos/${id}`, { params: { _t: Date.now() } });
-        setRemitoParaImprimir(data);
+        const enMemoria = remitos.find((item) => Number(item.id) === Number(id)) || null;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const local = (await getLocalOrderById(id)) || enMemoria;
+            if (local) setRemitoParaImprimir(local);
+            return;
+        }
+        try {
+            const { data } = await client.get(`/remitos/${id}`, { params: { _t: Date.now() } });
+            setRemitoParaImprimir(data);
+        } catch {
+            const local = (await getLocalOrderById(id)) || enMemoria;
+            if (local) setRemitoParaImprimir(local);
+        }
     }
 
     async function abrirEtiquetas(r) {
+        const enMemoria = r?.numero ? r : (remitos.find((item) => Number(item.id) === Number(r?.id)) || r);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const local = (await getLocalOrderById(r.id)) || enMemoria;
+            setEtiquetaModalRemito(local);
+            return;
+        }
         try {
             const { data } = await client.get(`/remitos/${r.id}`, { params: { _t: Date.now() } });
             setEtiquetaModalRemito(data);
-        } catch (e) {
-            setEtiquetaModalRemito(r);
+        } catch {
+            setEtiquetaModalRemito((await getLocalOrderById(r.id)) || enMemoria);
         }
     }
 
     async function cambiarEstado(id, nuevoEstado) {
+        if (cambiandoEstadoId) return;
         setCambiandoEstadoId(id);
         try {
-            await client.put(`/remitos/${id}/estado`, { estado: nuevoEstado });
-            await cargar();
-            if (detalle && detalle.id === id) {
-                const { data } = await client.get(`/remitos/${id}`, { params: { _t: Date.now() } });
-                setDetalle(data);
-            }
+            const { data } = await client.put(`/remitos/${id}/estado`, { estado: nuevoEstado });
+            lastLocalMutationRef.current = Date.now();
+            setRemitos(prev => prev.map(r => (Number(r.id) === Number(id) ? { ...r, estado: nuevoEstado, ...(data?.id ? data : {}) } : r)));
+            setDetalle(prev => (prev && Number(prev.id) === Number(id) ? { ...prev, estado: nuevoEstado, ...(data?.id ? data : {}) } : prev));
+            setRemitoParaImprimir(prev => (prev && Number(prev.id) === Number(id) ? { ...prev, estado: nuevoEstado, ...(data?.id ? data : {}) } : prev));
         } catch (err) {
             alert(err.response?.data?.error || 'Error al actualizar estado del pedido.');
         } finally {
@@ -437,14 +643,19 @@ export default function Remitos() {
     }
 
     async function cambiarEstadoPago(id, nuevoEstadoPago) {
+        if (cambiandoEstadoId) return;
         setCambiandoEstadoId(`pago-${id}`);
         try {
-            await client.put(`/remitos/${id}/estado-pago`, { estado_pago: nuevoEstadoPago });
-            await cargar();
-            if (detalle && detalle.id === id) {
-                const { data } = await client.get(`/remitos/${id}`, { params: { _t: Date.now() } });
-                setDetalle(data);
-            }
+            const { data } = await client.put(`/remitos/${id}/estado-pago`, { estado_pago: nuevoEstadoPago });
+            lastLocalMutationRef.current = Date.now();
+            const patch = {
+                estado_pago: nuevoEstadoPago,
+                pago_validado: nuevoEstadoPago === 'pagado',
+                ...(data?.id ? data : {})
+            };
+            setRemitos(prev => prev.map(r => (Number(r.id) === Number(id) ? { ...r, ...patch } : r)));
+            setDetalle(prev => (prev && Number(prev.id) === Number(id) ? { ...prev, ...patch } : prev));
+            setRemitoParaImprimir(prev => (prev && Number(prev.id) === Number(id) ? { ...prev, ...patch } : prev));
         } catch (err) {
             alert(err.response?.data?.error || 'Error al actualizar estado de pago.');
         } finally {
@@ -474,6 +685,9 @@ export default function Remitos() {
                 cargarClientesYProductos();
             }
             setRemitoParaEditar(data);
+            const descMontoNum = Number(data.descuento_monto) || 0;
+            const descPctNum = Number(data.descuento_porcentaje) || 0;
+            const usaMontoFijo = descMontoNum > 0 && descPctNum === 0;
             setEditForm({
                 cliente_id: String(data.cliente_id || ''),
                 fecha: data.fecha ? String(data.fecha).slice(0, 10) : getFechaHoyLocal(),
@@ -487,14 +701,15 @@ export default function Remitos() {
                 franja_horaria: data.franja_horaria || '',
                 horario_entrega: data.horario_entrega || '',
                 zona_entrega: data.zona_entrega || '',
-                descuento_porcentaje: data.descuento_porcentaje || 0,
-                tipo_descuento: 'porcentaje',
-                descuento_monto: '',
+                descuento_porcentaje: descPctNum,
+                tipo_descuento: usaMontoFijo ? 'monto' : 'porcentaje',
+                descuento_monto: usaMontoFijo ? String(descMontoNum) : '',
                 permitir_sin_stock: true,
                 motivo_edicion: ''
             });
             if (data.items && data.items.length) {
                 setEditItems(data.items.map(it => ({
+                    _rowKey: nextRowKey(),
                     producto_id: String(it.producto_id),
                     cantidad: it.cantidad,
                     precio_unitario: it.precio_unitario,
@@ -502,7 +717,7 @@ export default function Remitos() {
                     descripcion: it.descripcion || ''
                 })));
             } else {
-                setEditItems([{ producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg', descripcion: '' }]);
+                setEditItems([{ _rowKey: nextRowKey(), producto_id: '', cantidad: '', precio_unitario: '', unidad_medida: 'kg', descripcion: '' }]);
             }
         } catch (err) {
             alert('Error al cargar datos del remito para editar: ' + (err.response?.data?.error || err.message));
@@ -510,43 +725,49 @@ export default function Remitos() {
     }
 
     function agregarEditItem() {
-        setEditItems([...editItems, { producto_id: '', cantidad: '1', precio_unitario: '', unidad_medida: 'kg', descripcion: '' }]);
+        setEditItems(prev => [...prev, { _rowKey: nextRowKey(), producto_id: '', cantidad: '1', precio_unitario: '', unidad_medida: 'kg', descripcion: '' }]);
     }
 
     function quitarEditItem(i) {
-        if (editItems.length === 1) return;
-        setEditItems(editItems.filter((_, idx) => idx !== i));
+        setEditItems(prev => (prev.length <= 1 ? prev : prev.filter((_, idx) => idx !== i)));
     }
 
     function handleSelectProductoEdit(index, prodId, prod) {
-        const nuevos = [...editItems];
         const clienteActual = clientes.find(c => c.id === Number(editForm.cliente_id || remitoParaEditar?.cliente_id));
         const prodObj = prod || productos.find(p => p.id === Number(prodId));
-        const cant = Number(nuevos[index].cantidad) || 1;
-        nuevos[index].producto_id = String(prodId);
-        nuevos[index].cantidad = nuevos[index].cantidad || '1';
-        nuevos[index].unidad_medida = prodObj?.unidad_medida || 'kg';
-        nuevos[index].descripcion = '';
-        const sugerido = calcularPrecioSugerido(prodObj, cant, clienteActual);
-        nuevos[index].precio_unitario = String(sugerido || prodObj?.precio_venta || prodObj?.precio_compra || '');
-        setEditItems(nuevos);
+        setEditItems(prev => prev.map((item, idx) => {
+            if (idx !== index) return item;
+            const cant = Number(item.cantidad) || 1;
+            const sugerido = calcularPrecioSugerido(prodObj, cant, clienteActual);
+            return {
+                ...item,
+                producto_id: String(prodId),
+                cantidad: item.cantidad || '1',
+                unidad_medida: prodObj?.unidad_medida || 'kg',
+                descripcion: '',
+                precio_unitario: String(sugerido || prodObj?.precio_venta || prodObj?.precio_compra || '')
+            };
+        }));
     }
 
     function actualizarCantidadEdit(index, cant) {
-        const copy = [...editItems];
-        const prod = productos.find(p => p.id === Number(copy[index].producto_id));
         const clienteActual = clientes.find(c => c.id === Number(editForm.cliente_id || remitoParaEditar?.cliente_id));
-        copy[index].cantidad = cant;
-        if (prod && (!copy[index].precio_unitario || copy[index].precio_unitario === '0' || copy[index].precio_unitario === 0)) {
-            const sugerido = calcularPrecioSugerido(prod, cant, clienteActual);
-            copy[index].precio_unitario = String(sugerido || prod.precio_venta || prod.precio_compra || '');
-        }
-        setEditItems(copy);
+        setEditItems(prev => prev.map((item, idx) => {
+            if (idx !== index) return item;
+            const prod = productos.find(p => p.id === Number(item.producto_id));
+            const shouldSuggest = prod && (!item.precio_unitario || item.precio_unitario === '0' || item.precio_unitario === 0);
+            const sugerido = shouldSuggest ? calcularPrecioSugerido(prod, cant, clienteActual) : null;
+            return {
+                ...item,
+                cantidad: cant,
+                ...(shouldSuggest ? { precio_unitario: String(sugerido || prod.precio_venta || prod.precio_compra || '') } : {})
+            };
+        }));
     }
 
     async function guardarEdicion(e) {
         e.preventDefault();
-        if (!remitoParaEditar) return;
+        if (!remitoParaEditar || guardandoEdicion) return;
         setErrorEdicion('');
         setGuardandoEdicion(true);
 
@@ -583,10 +804,11 @@ export default function Remitos() {
             }
 
             const { data } = await client.put(`/remitos/${remitoParaEditar.id}`, payload);
-            setDetalle(prev => (prev && prev.id === data.id ? data : prev));
-            setRemitos(prev => prev.map(r => (r.id === data.id ? { ...r, ...data } : r)));
+            lastLocalMutationRef.current = Date.now();
+            mirrorOrderDetail(data).catch(() => {});
+            setDetalle(prev => (prev && Number(prev.id) === Number(data.id) ? data : prev));
+            setRemitos(prev => prev.map(r => (Number(r.id) === Number(data.id) ? { ...r, ...data } : r)));
             setRemitoParaEditar(null);
-            await cargar();
             setRemitoParaImprimir(data);
         } catch (err) {
             setErrorEdicion(err.response?.data?.error || err.message || 'Error guardando edición.');
@@ -628,14 +850,26 @@ export default function Remitos() {
                             )}
                         </>
                     )}
-                    <Link
-                        to="/mi-ruta"
-                        className="btn btn-secondary"
-                        style={{ fontWeight: 700, textDecoration: 'none' }}
-                        title="Ir a Mi Ruta de Reparto y Mapa Interactivo"
-                    >
-                        🚚 Mi Ruta / Mapa
-                    </Link>
+                    {tienePermiso('/logistica') && (
+                        <Link
+                            to="/logistica"
+                            className="btn btn-secondary"
+                            style={{ fontWeight: 700, textDecoration: 'none' }}
+                            title="Ir a Organización Logística, Zonas, Horarios y Materiales"
+                        >
+                            🗂️ Logística
+                        </Link>
+                    )}
+                    {tienePermiso('/mi-ruta') && (
+                        <Link
+                            to="/mi-ruta"
+                            className="btn btn-secondary"
+                            style={{ fontWeight: 700, textDecoration: 'none' }}
+                            title="Ir a Mi Ruta de Reparto (Repartidor)"
+                        >
+                            🚚 Mi Ruta
+                        </Link>
+                    )}
                     <button
                         type="button"
                         className="btn"
@@ -928,6 +1162,30 @@ export default function Remitos() {
                         <option value="cuenta_corriente">📑 A Cuenta Corriente</option>
                         <option value="bonificado">🎁 Bonificado</option>
                     </select>
+
+                    <select
+                        value={zonaFiltro}
+                        onChange={e => setZonaFiltro(e.target.value)}
+                        style={{ padding: '7px 12px', borderRadius: 6, border: '1px solid var(--color-border-strong)', fontSize: 13 }}
+                        title="Filtrar por macro-zona de entrega"
+                    >
+                        <option value="">Todas las zonas</option>
+                        {ZONAS_MACRO.map(z => (
+                            <option key={z} value={z}>📍 {z}</option>
+                        ))}
+                    </select>
+
+                    {hayFiltrosActivos && (
+                        <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={limpiarFiltros}
+                            style={{ fontWeight: 700, color: 'var(--color-danger)' }}
+                            title="Quitar búsqueda y filtros activos"
+                        >
+                            ✕ Limpiar filtros
+                        </button>
+                    )}
                 </div>
 
                 {modoVista === 'tarjetas' ? (
@@ -1210,6 +1468,16 @@ export default function Remitos() {
                                                         ✏️ Editar
                                                     </button>
                                                     <button
+                                                        type="button"
+                                                        className="btn btn-secondary btn-sm"
+                                                        onClick={() => duplicarRemito(r)}
+                                                        disabled={duplicandoId === r.id}
+                                                        style={{ padding: '5px 9px', fontSize: 12, borderColor: '#6366F1', color: '#4338CA', background: '#EEF2FF', fontWeight: 600 }}
+                                                        title="Crear un nuevo remito con este mismo cliente y productos (precios vigentes)"
+                                                    >
+                                                        {duplicandoId === r.id ? '⏳' : '🔁'} Repetir
+                                                    </button>
+                                                    <button
                                                         className="btn btn-ghost btn-sm"
                                                         onClick={() => verDetalle(r)}
                                                         style={{ padding: '5px 9px', fontSize: 12 }}
@@ -1411,6 +1679,16 @@ export default function Remitos() {
                                                             ✏️ Editar
                                                         </button>
                                                         <button
+                                                            type="button"
+                                                            className="btn btn-secondary btn-sm"
+                                                            onClick={() => duplicarRemito(r)}
+                                                            disabled={duplicandoId === r.id}
+                                                            title="Repetir pedido con precios vigentes"
+                                                            style={{ borderColor: '#6366F1', color: '#4338CA', background: '#EEF2FF', fontWeight: 600, padding: '5px 8px', fontSize: 12 }}
+                                                        >
+                                                            {duplicandoId === r.id ? '⏳' : '🔁'}
+                                                        </button>
+                                                        <button
                                                             className="btn btn-secondary btn-sm"
                                                             onClick={() => imprimirRemito(r.id)}
                                                             title="Imprimir remito con QR mixpoint2026"
@@ -1574,6 +1852,15 @@ export default function Remitos() {
                                             >
                                                 🏷️ Etiqueta
                                             </button>
+                                            <button
+                                                type="button"
+                                                className="btn btn-secondary btn-sm"
+                                                onClick={() => duplicarRemito(r)}
+                                                disabled={duplicandoId === r.id}
+                                                style={{ borderColor: '#6366F1', color: '#4338CA', background: '#EEF2FF', fontWeight: 600 }}
+                                            >
+                                                {duplicandoId === r.id ? '⏳' : '🔁'} Repetir
+                                            </button>
                                         </div>
                                     </div>
                                 );
@@ -1592,8 +1879,20 @@ export default function Remitos() {
 
             {/* MODAL NUEVO REMITO */}
             {modalOpen && (
-                <Modal title="Generar nuevo remito" onClose={() => setModalOpen(false)} width={880}>
+                <Modal
+                    title={remitoDuplicadoOrigen ? `Nuevo remito (repetir ${remitoDuplicadoOrigen})` : 'Generar nuevo remito'}
+                    onClose={() => { setModalOpen(false); setRemitoDuplicadoOrigen(null); }}
+                    width={880}
+                >
                     <form onSubmit={guardar} className="stack gap-md">
+                        {remitoDuplicadoOrigen && (
+                            <div
+                                className="alert-banner"
+                                style={{ background: '#EEF2FF', color: '#3730A3', border: '1px solid #C7D2FE', fontWeight: 600 }}
+                            >
+                                🔁 Repitiendo pedido basado en {remitoDuplicadoOrigen} · Precios actualizados a la lista vigente
+                            </div>
+                        )}
                         {error && <div className="alert-banner error">{error}</div>}
                         
                         <div className="form-grid">
@@ -1609,23 +1908,14 @@ export default function Remitos() {
                                         ⚡ + Crear cliente rápido
                                     </button>
                                 </div>
-                                <select
-                                    required
+                                <ClientPicker
+                                    clientes={clientes}
                                     value={clienteId}
-                                    onChange={e => {
-                                        const cId = e.target.value;
-                                        setClienteId(cId);
-                                        const c = clientes.find(x => x.id === Number(cId));
-                                        if (c && c.direccion) setDireccion(c.direccion);
+                                    onChange={(cId, c) => {
+                                        setClienteId(String(cId));
+                                        if (c?.direccion) setDireccion(c.direccion);
                                     }}
-                                >
-                                    <option value="">Seleccionar cliente…</option>
-                                    {clientes.map(c => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.razon_social} ({c.condicion_iva || 'CF'}) {c.lista_precio ? `· Lista: ${c.lista_precio}` : ''}
-                                        </option>
-                                    ))}
-                                </select>
+                                />
                                 {(() => {
                                     const clienteSel = clientes.find(x => x.id === Number(clienteId));
                                     if (!clienteSel) return null;
@@ -1772,7 +2062,7 @@ export default function Remitos() {
                                     const excedeStock = prod && Number(it.cantidad) > Number(prod.stock_actual);
 
                                     return (
-                                        <div key={i} className="item-row-card">
+                                        <div key={it._rowKey || `new_${i}`} className="item-row-card">
                                             <div className="item-row-header">
                                                 <div className="item-row-product">
                                                     <ProductPicker
@@ -1936,8 +2226,8 @@ export default function Remitos() {
                             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>
                                 Cancelar
                             </button>
-                            <button type="submit" className="btn btn-primary" style={{ padding: '10px 22px' }}>
-                                ✅ Emitir Remito y Abrir QR
+                            <button type="submit" className="btn btn-primary" disabled={guardando} style={{ padding: '10px 22px' }}>
+                                {guardando ? '⏳ Emitiendo remito...' : '✅ Emitir Remito y Abrir QR'}
                             </button>
                         </div>
                     </form>
@@ -2204,6 +2494,18 @@ export default function Remitos() {
                                         ✏️ Editar Remito
                                     </button>
                                 )}
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                        const r = detalle;
+                                        setDetalle(null);
+                                        duplicarRemito(r);
+                                    }}
+                                    style={{ borderColor: '#6366F1', color: '#4338CA', background: '#EEF2FF', fontWeight: 600 }}
+                                >
+                                    🔁 Repetir Pedido
+                                </button>
                                 <a
                                     href={buildWhatsAppLink(detalle)}
                                     target="_blank"
@@ -2322,26 +2624,17 @@ export default function Remitos() {
                         <div className="form-grid">
                             <div className="field">
                                 <label>Cliente destinatario *</label>
-                                <select
+                                <ClientPicker
+                                    clientes={clientes}
                                     value={editForm.cliente_id}
-                                    onChange={e => {
-                                        const cId = e.target.value;
-                                        const c = clientes.find(x => x.id === Number(cId));
-                                        setEditForm({
-                                            ...editForm,
-                                            cliente_id: cId,
-                                            direccion_entrega: c?.direccion || editForm.direccion_entrega
-                                        });
+                                    onChange={(cId, c) => {
+                                        setEditForm(prev => ({
+                                            ...prev,
+                                            cliente_id: String(cId),
+                                            direccion_entrega: c?.direccion || prev.direccion_entrega
+                                        }));
                                     }}
-                                    required
-                                >
-                                    <option value="">Seleccionar cliente…</option>
-                                    {clientes.map(c => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.razon_social} {c.telefono ? `(${c.telefono})` : ''}
-                                        </option>
-                                    ))}
-                                </select>
+                                />
                             </div>
 
                             <div className="field">
@@ -2524,7 +2817,7 @@ export default function Remitos() {
                                     const prod = productos.find(p => p.id === Number(it.producto_id));
 
                                     return (
-                                        <div key={i} className="item-row-card">
+                                        <div key={it._rowKey || `edit_${i}`} className="item-row-card">
                                             <div className="item-row-header">
                                                 <div className="item-row-product">
                                                     <ProductPicker

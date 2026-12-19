@@ -22,8 +22,11 @@ export default function NotificacionesDropdown() {
     const [pushProcesando, setPushProcesando] = useState(false);
     const [pushMensaje, setPushMensaje] = useState('');
     const dropdownRef = useRef(null);
+    const pushCargadoRef = useRef(false);
 
     async function cargarNotificaciones() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
         try {
             const data = await api.get('/notificaciones?limite=20');
             setNotificaciones(data.notificaciones || []);
@@ -35,18 +38,19 @@ export default function NotificacionesDropdown() {
 
     async function sincronizarEstadoPush() {
         const estado = await obtenerEstadoPush();
+        pushCargadoRef.current = true;
         setPushEstado(estado);
     }
 
     useEffect(() => {
         cargarNotificaciones();
         sincronizarEstadoPush();
-        const interval = setInterval(cargarNotificaciones, 30000); // Polling cada 30s
+        const interval = setInterval(cargarNotificaciones, 90000); // Polling cada 90s (pausa si pestaña oculta/offline)
         return () => clearInterval(interval);
     }, []);
 
     useEffect(() => {
-        if (abierto) {
+        if (abierto && !pushCargadoRef.current) {
             sincronizarEstadoPush();
         }
     }, [abierto]);

@@ -36,6 +36,14 @@ function BarcodeSVG({ value }) {
     );
 }
 
+function chunkArray(arr, size) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += size) {
+        out.push(arr.slice(i, i + size));
+    }
+    return out;
+}
+
 export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
     // Calcular peso estimado a partir de los ítems si no viene en el remito
     const pesoSugerido = (remito?.items || []).reduce((acc, it) => {
@@ -98,7 +106,7 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
     async function guardarDatosDespacho() {
         setGuardando(true);
         try {
-            const { data } = await client.put(`/remitos/${remito.id}/despacho`, {
+            const res = await client.put(`/remitos/${remito.id}/despacho`, {
                 transportista,
                 bultos: cantBultosNum,
                 peso_kg: parseFloat(pesoKg) || 0,
@@ -108,9 +116,9 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
                     actualizado_en: new Date().toISOString()
                 }
             });
-            setGuardadoExito(true);
-            setTimeout(() => setGuardadoExito(false), 2500);
-            if (onUpdated) onUpdated(data);
+            setGuardadoExito(res.fromOfflineQueue ? 'local' : 'server');
+            setTimeout(() => setGuardadoExito(false), 3000);
+            if (onUpdated) onUpdated(res.data);
         } catch (e) {
             alert('Error al guardar datos de despacho: ' + (e.response?.data?.error || e.message));
         } finally {
@@ -135,26 +143,59 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
             color: #000000;
         }
+        .etiqueta-a4-sheet {
+            width: 194mm;
+            height: 281mm;
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            grid-template-rows: repeat(2, 1fr);
+            gap: 6mm;
+            page-break-after: always;
+            break-after: page;
+            background: #ffffff;
+            filter: grayscale(100%) contrast(1.08);
+        }
+        .etiqueta-a4-sheet:last-child {
+            page-break-after: avoid;
+            break-after: avoid;
+        }
         .etiqueta-container {
-            width: ${formato === 'termica' ? '100mm' : '96mm'};
-            height: ${formato === 'termica' ? '148mm' : '140mm'};
-            max-height: ${formato === 'termica' ? '148mm' : '140mm'};
-            margin: ${formato === 'termica' ? '0 auto' : '0 0 10mm 0'};
-            padding: 5mm 6mm;
+            width: ${formato === 'termica' ? '100mm' : '100%'};
+            height: ${formato === 'termica' ? '148mm' : '100%'};
+            max-height: ${formato === 'termica' ? '148mm' : '100%'};
+            margin: ${formato === 'termica' ? '0 auto' : '0'};
+            padding: ${formato === 'termica' ? '5mm 6mm' : '4mm 4.5mm'};
             border: 2px solid #000000;
             border-radius: 4px;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            page-break-after: always;
-            break-after: page;
+            page-break-after: ${formato === 'termica' ? 'always' : 'auto'};
+            break-after: ${formato === 'termica' ? 'page' : 'auto'};
             background: #ffffff;
+            color: #000000;
             box-sizing: border-box;
             overflow: hidden;
         }
         .etiqueta-container:last-child {
             page-break-after: avoid;
             break-after: avoid;
+        }
+        .etiqueta-a4-sheet .etiqueta-container {
+            width: 100% !important;
+            height: 100% !important;
+            max-height: 100% !important;
+            margin: 0 !important;
+            padding: 3.5mm 4mm !important;
+            border-radius: 3px !important;
+            box-shadow: none !important;
+            page-break-after: auto !important;
+            break-after: auto !important;
+        }
+        .etiqueta-a4-sheet .etiqueta-note-box {
+            background: #f5f5f5 !important;
+            border-color: #000000 !important;
+            color: #000000 !important;
         }
         .etiqueta-header {
             display: flex;
@@ -323,7 +364,13 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
                                 disabled={guardando}
                                 style={{ fontWeight: 600 }}
                             >
-                                {guardando ? 'Guardando...' : guardadoExito ? '✓ Guardado' : '💾 Guardar en Remito'}
+                                {guardando
+                                    ? 'Guardando...'
+                                    : guardadoExito === 'local'
+                                        ? '✓ Guardado local (pendiente)'
+                                        : guardadoExito
+                                            ? '✓ Guardado'
+                                            : '💾 Guardar en Remito'}
                             </button>
                             <button
                                 type="button"
@@ -406,7 +453,7 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
                                 onClick={() => setFormato('a4')}
                                 className={`btn btn-xs ${formato === 'a4' ? 'btn-primary' : 'btn-secondary'}`}
                             >
-                                📄 Hoja A4
+                                📄 A4 (2x2 B&amp;N)
                             </button>
                         </div>
                     </div>
@@ -425,15 +472,31 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
                     gap: 20
                 }}>
                     <div ref={printableRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 20, width: '100%', maxWidth: '100%' }}>
-                        {listaBultos.map(b => (
+                        {(formato === 'a4' ? chunkArray(listaBultos, 4) : listaBultos.map((b) => [b])).map((grupo, gIdx) => (
+                            <div
+                                key={`sheet-${gIdx}`}
+                                className={formato === 'a4' ? 'etiqueta-a4-sheet' : undefined}
+                                style={formato === 'a4' ? {
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+                                    gap: 14,
+                                    width: '100%',
+                                    maxWidth: 780,
+                                    background: '#FFFFFF',
+                                    padding: 12,
+                                    borderRadius: 6,
+                                    filter: 'grayscale(100%) contrast(1.08)'
+                                } : { display: 'flex', justifyContent: 'center', width: '100%' }}
+                            >
+                                {grupo.map(b => (
                             <div
                                 key={b}
                                 className="etiqueta-container"
                                 style={{
-                                    width: formato === 'termica' ? '380px' : '400px',
+                                    width: formato === 'termica' ? '380px' : '100%',
                                     maxWidth: '100%',
-                                    height: formato === 'termica' ? '540px' : '530px',
-                                    boxShadow: '0 4px 14px rgba(0,0,0,0.3)',
+                                    height: formato === 'termica' ? '540px' : '490px',
+                                    boxShadow: formato === 'termica' ? '0 4px 14px rgba(0,0,0,0.3)' : 'none',
                                     background: '#FFFFFF',
                                     color: '#000000',
                                     padding: '16px 20px',
@@ -534,7 +597,18 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
                                     </div>
 
                                     {notasDespacho && (
-                                        <div style={{ fontSize: 10, fontWeight: 700, padding: '4px 8px', background: '#FFFBEB', border: '1px dashed #B45309', borderRadius: 4, marginBottom: 8 }}>
+                                        <div
+                                            className="etiqueta-note-box"
+                                            style={{
+                                                fontSize: 10,
+                                                fontWeight: 700,
+                                                padding: '4px 8px',
+                                                background: formato === 'a4' ? '#F5F5F5' : '#FFFBEB',
+                                                border: formato === 'a4' ? '1px dashed #000000' : '1px dashed #B45309',
+                                                borderRadius: 4,
+                                                marginBottom: 8
+                                            }}
+                                        >
                                             ⚠️ Nota: {notasDespacho}
                                         </div>
                                     )}
@@ -561,6 +635,8 @@ export default function EtiquetaDespachoModal({ remito, onClose, onUpdated }) {
                                         <span>☀️ MANTENER SECO</span>
                                     </div>
                                 </div>
+                            </div>
+                                ))}
                             </div>
                         ))}
                     </div>

@@ -54,12 +54,13 @@ export const SECCIONES_MANUAL = [
                 detalle: '• Alterná entre Vista Ejecutiva (márgenes y finanzas) y Vista Operativa (estados de remitos pendientes, en preparación y en camino).\n• Panel de predicción de agotamiento de stock conectado con J.A.R.V.I.S. para anticipar compras de frutos secos y semillas.'
             },
             {
-                subtitulo: 'Personalización de Métricas y Tema',
-                detalle: 'Desde el ícono de Preferencias (⚙️) elegí qué tarjetas mostrar en el Dashboard, activá el Modo Alta Visibilidad (Lectura Fácil) o fijá accesos directos en la barra lateral.'
+                subtitulo: 'Personalización de Métricas, Menú Organizado y Buscador Rápido (Ctrl+K)',
+                detalle: '• Desde el ícono de Preferencias (⚙️) elegí qué tarjetas mostrar en el Dashboard, activá el Modo Alta Visibilidad (Lectura Fácil) o fijá accesos directos en la barra lateral.\n• Barra lateral por grupos desplegables: los módulos ahora están ordenados en áreas operativas (Principal, Ventas y Logística, Depósito e Inventario, Finanzas y Clientes, Marketing y Catálogo, Sistema y Ayuda) que se pueden contraer y se recuerdan en tu navegador.\n• Barra inferior móvil por rol: en celulares, los accesos directos cambian según si sos Repartidor (Mi Ruta, Pagos MP, Remitos), Depósito (Depósito, Logística, Stock) o Ventas/Admin (Remitos, Logística, Stock).\n• Buscador rápido global (Ctrl+K / botón 🔍): saltá en 1 segundo a cualquier módulo, acción rápida, remito, cliente o producto leyendo directo desde la caché local (funciona incluso sin internet).'
             }
         ],
         tips: [
-            'Hacé clic en cualquier tarjeta de alerta para saltar directamente a ese módulo.',
+            'Hacé clic en cualquier tarjeta del Pipeline de 7 estados o en una alerta de margen/stock para abrir ese filtro directo.',
+            'Presioná Ctrl+K en PC (o 🔍 en el celular) para abrir el buscador rápido desde cualquier pantalla; con Esc cerrás cualquier ventana o modal.',
             'Los totales mensuales del Dashboard coinciden exactamente con los de la pantalla Remitos.'
         ]
     },
@@ -67,10 +68,15 @@ export const SECCIONES_MANUAL = [
         id: 'mi-ruta',
         titulo: 'Mi Ruta de Reparto, Mapa y Tracking',
         ruta: '/mi-ruta',
+        rutasRelacionadas: [
+            { label: '🗂️ Organización Logística', ruta: '/logistica' },
+            { label: '📦 Salida de Materiales', ruta: '/logistica?vista=materiales' },
+            { label: '🧭 Rutas Predeterminadas', ruta: '/logistica?vista=rutas' }
+        ],
         iconoKey: 'IconCamion',
         color: '#059669',
         esNuevo: true,
-        resumen: 'Mapa interactivo (Georef + Photon + OSM), organización por Zonas/Días/Horarios, Salida de Materiales consolidada, Rutas Predeterminadas a Google Maps y modo offline.',
+        resumen: 'Espacio exclusivo del repartidor en calle: Mapa interactivo (Georef + Photon + OSM), Google Maps multi-tramo, WhatsApp, entrega con foto y modo offline (separado de Organización Logística).',
         imagen: '/manual/mi-ruta-mapa.png',
         videoTutorial: {
             titulo: 'Operación diaria en Mi Ruta de Reparto',
@@ -101,9 +107,9 @@ export const SECCIONES_MANUAL = [
                     badge: 'Paso 3 de 5'
                 },
                 {
-                    titulo: 'Botones táctiles: Maps, Llamar, WhatsApp y Entrega',
-                    subtitulo: 'Abrí Google Maps o la ruta multi-parada (hasta 10 destinos), llamá directo, avisá por WhatsApp o confirmá entrega con foto y cobro.',
-                    narracion: 'Desde el celular tenés acceso directo a Google Maps, llamada telefónica, WhatsApp Saliendo o Llegando y confirmación de entrega con foto.',
+                    titulo: 'Botones táctiles: Maps multi-tramo, WhatsApp y Entrega',
+                    subtitulo: 'Abrí Google Maps (o la ruta en tramos automáticos de hasta 10 destinos), llamá directo, avisá por WhatsApp o confirmá entrega con foto.',
+                    narracion: 'Desde el celular tenés acceso directo a Google Maps en tramos automáticos, llamada telefónica, WhatsApp Saliendo o Llegando y confirmación con foto.',
                     duracionSeg: 7,
                     focus: { x: 83, y: 72, scale: 1.4 },
                     badge: 'Paso 4 de 5'
@@ -132,13 +138,162 @@ export const SECCIONES_MANUAL = [
                 detalle: '• Orden por Cercanía: numera paradas (#1, #2, #3...) y muestra km aproximados desde Mix Point.\n• Salir con Ruta: botón superior para pasar en bloque tus pedidos de Pendiente / En Prep. a En Camino.\n• Tarjeta Táctil: botones grandes de Google Maps, 📞 Llamar directo, WhatsApp ("Saliendo" / "Llegando" con enlace en vivo), 💳 Ver Pago MP, Remito, Etiquetas y Cta. Cte.\n• 🔗 Tracking Público: genera y copia un link (`/seguimiento/:token`) con respaldo compatible con celulares HTTP para que el cliente vea el estado de su entrega.\n• 📡 Cola Offline: si confirmás entrega sin señal, se guarda localmente y se envía al recuperar conexión.'
             },
             {
-                subtitulo: 'Organizador por Zona / Día / Horario, Salida de Materiales y Rutas Predeterminadas',
-                detalle: '• Pestaña "🗂️ Organizar": agrupá y filtrá los pedidos por Macro-Zona (Oeste, CABA, Sur, Norte), Día de entrega programado o Franja Horaria (Mañana, Mediodía, Tarde). Permite programación individual o en lote y abrir directo tramos de Google Maps.\n• Pestaña "📦 Salida de Materiales": planilla consolidada con kilos exactos por producto a subir a la camioneta, separación Pendiente vs En Camino, alertas de stock, detalle por remito, checklist diario y copia rápida para WhatsApp de Depósito.\n• Pestaña "🧭 Rutas Predeterminadas": guardá recorridos habituales por zona/día/horario con paradas fijas o enlaces de Google Maps y cargalos con 1 clic en tramos automáticos de hasta 10 paradas.'
+                subtitulo: 'Separación con Organización Logística (/logistica)',
+                detalle: '• Mi Ruta de Reparto (`/mi-ruta`) está enfocada 100% en la operación diaria del repartidor en calle (hoja de paradas, navegación GPS, cobros, fotos y sincronización offline).\n• La planificación de oficina y depósito —Organizador por Zona/Día/Horario, Salida de Materiales consolidada y Rutas Predeterminadas— ahora tiene su propio módulo separado en el menú lateral: **Organización Logística (`/logistica`)**.'
             }
         ],
         tips: [
             'Al confirmar una entrega con cobro, si la entrega ya quedó asentada y falla el cobro, el sistema te avisa sin duplicar la entrega.',
-            'El enlace "🧭 Abrir ruta en Google Maps" traza automáticamente hasta 10 paradas ordenadas por proximidad.'
+            'Si tenés más de 10 paradas activas, el sistema divide automáticamente el recorrido en Tramo 1 (paradas 1–10), Tramo 2 (11–20), etc., para abrirlos en Google Maps sin perder ningún destino.'
+        ]
+    },
+    {
+        id: 'organizador-materiales',
+        titulo: 'Organizador (Zona/Día/Horario) y Salida de Materiales',
+        ruta: '/logistica',
+        rutasRelacionadas: [
+            { label: '📦 Salida de Materiales', ruta: '/logistica?vista=materiales' },
+            { label: '📋 Depósito Kanban', ruta: '/deposito-kanban' },
+            { label: '🚚 Mi Ruta (Repartidor)', ruta: '/mi-ruta' }
+        ],
+        iconoKey: 'IconRecepcion',
+        color: '#0d9488',
+        esNuevo: true,
+        resumen: 'Módulo dedicado en Organización Logística (`/logistica`): ordená entregas por zona, día y horario en lote y controlá la salida consolidada de kilos.',
+        imagen: '/manual/organizador-salida-materiales.png',
+        videoTutorial: {
+            titulo: 'Organización logística y Salida de Materiales',
+            imagen: '/manual/organizador-salida-materiales.png',
+            escenas: [
+                {
+                    titulo: 'Agrupación inteligente por Zona, Día, Franja o Chofer',
+                    subtitulo: 'Alterná las vistas superiores y filtrá entre Hoy, Mañana, Sin fecha o una macro-zona específica.',
+                    narracion: 'En Organizador agrupás todos los pedidos activos por zona, día, franja horaria o chofer asignado, con botones rápidos para ver Hoy, Mañana o pedidos sin fecha.',
+                    duracionSeg: 7,
+                    focus: { x: 26, y: 36, scale: 1.42 },
+                    badge: 'Paso 1 de 4'
+                },
+                {
+                    titulo: 'Programación rápida individual y en lote',
+                    subtitulo: 'Editá fila por fila o tildá varios pedidos para fijar día, franja, horario puntual, zona y chofer juntos.',
+                    narracion: 'Podés ajustar un pedido en su misma fila o seleccionar varios pedidos juntos para asignarles día, franja horaria, horario puntual, zona, ruta y repartidor en lote.',
+                    duracionSeg: 7,
+                    focus: { x: 26, y: 70, scale: 1.42 },
+                    badge: 'Paso 2 de 4'
+                },
+                {
+                    titulo: 'Salida de Materiales consolidada y alertas de stock',
+                    subtitulo: 'Visualizá kilos totales por producto, barra Armar vs En Camino y filtrá al instante con "⚠️ Solo alertas stock".',
+                    narracion: 'La pestaña Salida de Materiales suma automáticamente los kilos totales por producto, compara lo pendiente por armar contra lo que ya está en camino y alerta si falta stock.',
+                    duracionSeg: 8,
+                    focus: { x: 74, y: 46, scale: 1.42 },
+                    badge: 'Paso 3 de 4'
+                },
+                {
+                    titulo: 'Checklist de carga, WhatsApp Depósito e Impresión A4',
+                    subtitulo: 'Tildá cada producto como "Cargado", desplegá qué remitos lo llevan, copiá para WhatsApp o imprimí en A4.',
+                    narracion: 'Marcá cada producto como cargado durante el armado del día, consultá el desglose cliente por cliente y copiá la lista lista para enviar por WhatsApp al depósito.',
+                    duracionSeg: 7,
+                    focus: { x: 74, y: 78, scale: 1.45 },
+                    badge: 'Paso 4 de 4'
+                }
+            ]
+        },
+        contenido: [
+            {
+                subtitulo: 'Organización por Zona, Día, Franja Horaria y Chofer',
+                detalle: '• Ubicación independiente: accedés desde el menú lateral en **📦 Organización Logística** (`/logistica`), separado de la vista móvil del repartidor.\n• Pestañas de agrupación ("Agrupar por"): elegí entre 📍 Zona (Zona Oeste, CABA, Zona Sur, Zona Norte, Interior / Otros), 📅 Día, ⏰ Franja Horaria o 🚚 Repartidor.\n• Filtros rápidos: Todos, Hoy, Mañana, Sin fecha o Elegir día específico, combinables con filtro de Zona y Franja.\n• Acciones directas por grupo: cada tarjeta grupal permite abrir la ruta del grupo en Google Maps o hacer clic en "📦 Materiales" para ver exactamente cuántos kilos lleva esa zona o camioneta.'
+            },
+            {
+                subtitulo: 'Programación Individual y en Lote',
+                detalle: '• Edición por fila: modificá en el acto fecha programada, franja horaria (🌅 Mañana 08 a 12, ☀️ Mediodía 12 a 15, 🌆 Tarde 15 a 19 o 🕐 Todo el día), horario puntual (ej. 10:00 a 12:00), macro-zona y repartidor.\n• Edición en lote: tildá dos o más pedidos para desplegar la barra ámbar "⚡ Programar pedidos seleccionados en lote" y asignarlos todos juntos en un solo guardado.'
+            },
+            {
+                subtitulo: 'Salida de Materiales Consolidada (Picking en Vivo)',
+                detalle: '• Indicadores de cabecera: Kilos a Despachar, Pedidos & Bultos totales, Pendiente vs En Camino (con cantidad de frágiles) y Checklist Carga Hoy.\n• Consolidación por producto: muestra total de kilos/unidades sumando todos los remitos activos filtrados, discriminando "⏳ Armar" (Pendiente / En Prep.) frente a "🚚 En camino" con barra visual ámbar/verde.\n• Alertas de Stock: marca en rojo "🚨 Stock insuficiente" si la demanda supera el stock actual; el botón "⚠️ Solo alertas stock" filtra únicamente esos productos.\n• Desglose por remito: tocá "Ver X pedidos ▾" en cualquier producto para revisar exactamente qué clientes, zonas y horarios llevan esa mercadería.'
+            },
+            {
+                subtitulo: 'Checklist Diario, WhatsApp Depósito e Impresión A4',
+                detalle: '• Check de Carga: al marcar "Cargado", la fila se resalta en verde y queda guardada localmente durante la jornada (podés restablecer con "Reiniciar checks").\n• 📋 Copiar para Depósito: genera un mensaje ordenado con kilos, alertas y notas listo para pegar en WhatsApp (compatible incluso en celulares por HTTP).\n• 🖨️ Imprimir A4: abre la hoja de ruta consolidada lista para imprimir en depósito o cabina.'
+            }
+        ],
+        tips: [
+            'Usá el botón "📦 Materiales" dentro de una tarjeta del Organizador cuando quieras calcular la carga de una sola zona o de un solo chofer sin mezclar el resto.',
+            'Si un producto marca "🚨 Stock insuficiente", revisá el botón "Ver X pedidos" para decidir qué entregas priorizar o qué lotes reponer primero.'
+        ]
+    },
+    {
+        id: 'rutas-predeterminadas',
+        titulo: 'Rutas Predeterminadas y Google Maps',
+        ruta: '/logistica?vista=rutas',
+        rutasRelacionadas: [
+            { label: '🗂️ Organización Logística', ruta: '/logistica' },
+            { label: '🚚 Mi Ruta (Repartidor)', ruta: '/mi-ruta' }
+        ],
+        iconoKey: 'IconCamion',
+        color: '#2563eb',
+        esNuevo: true,
+        resumen: 'Creá recorridos habituales por zona y horario con paradas fijas o links guardados de Google Maps, y cargalos con 1 clic en tramos automáticos.',
+        imagen: '/manual/rutas-predeterminadas-maps.png',
+        videoTutorial: {
+            titulo: 'Cómo crear y abrir Rutas Predeterminadas en Google Maps',
+            imagen: '/manual/rutas-predeterminadas-maps.png',
+            escenas: [
+                {
+                    titulo: 'Plantillas de rutas por zona, localidades y chofer',
+                    subtitulo: 'Configurá recorridos recurrentes (ej. Ruta Oeste Mañana) con macro-zona, localidades, día y chofer habitual.',
+                    narracion: 'Cada ruta predeterminada guarda la zona, las localidades incluidas, el día habitual, la franja horaria y el repartidor por defecto.',
+                    duracionSeg: 7,
+                    focus: { x: 26, y: 31, scale: 1.45 },
+                    badge: 'Paso 1 de 4'
+                },
+                {
+                    titulo: 'Paradas fijas ordenables y enlace propio de Maps',
+                    subtitulo: 'Sumá clientes fijos o direcciones manuales (se geocodifican solas) y ordenalas con flechas antes de guardar.',
+                    narracion: 'Podés agregar clientes habituales o direcciones manuales como paradas fijas que se geocodifican solas, e incluso pegar un link propio de Google Maps.',
+                    duracionSeg: 7,
+                    focus: { x: 26, y: 58, scale: 1.42 },
+                    badge: 'Paso 2 de 4'
+                },
+                {
+                    titulo: 'Carga directa a Google Maps en tramos automáticos',
+                    subtitulo: 'Desde Depósito Mix Point (Ituzaingó), si hay más de 10 destinos se generan Tramo 1 (1–10), Tramo 2 (11–20), etc.',
+                    narracion: 'Con un clic abrís el recorrido completo en Google Maps saliendo desde el depósito; si supera diez destinos, se divide solo en Tramo 1 y Tramo 2.',
+                    duracionSeg: 8,
+                    focus: { x: 74, y: 64, scale: 1.42 },
+                    badge: 'Paso 3 de 4'
+                },
+                {
+                    titulo: 'Modo Fijas + Pedidos y Aplicar a la zona',
+                    subtitulo: 'Alterná "Fijas + Pedidos" o "Solo Fijas", o tocá "⚡ Aplicar a pedidos de la zona" para asignar todo hoy.',
+                    narracion: 'Alterná entre paradas fijas solas o combinadas con los pedidos del día, y usá Aplicar a pedidos de la zona para programar y asignar chofer al instante.',
+                    duracionSeg: 7,
+                    focus: { x: 26, y: 81, scale: 1.45 },
+                    badge: 'Paso 4 de 4'
+                }
+            ]
+        },
+        contenido: [
+            {
+                subtitulo: 'Creación y Edición de Plantillas de Ruta',
+                detalle: '• Botón "+ Nueva Ruta Predeterminada": definí nombre (ej. "Ruta Oeste - Mañana"), macro-zona, localidades separadas por coma (ej. Ituzaingó, Castelar, Morón, Ramos Mejía), día de la semana, franja horaria, repartidor habitual y notas.\n• Rutas base incluidas: el sistema trae 3 rutas precargadas editables para que puedas adaptarlas o sumar nuevas según los días de reparto.'
+            },
+            {
+                subtitulo: 'Paradas Fijas y Enlace Guardado de Google Maps',
+                detalle: '• Agregá paradas desde Clientes: buscá un cliente por nombre o localidad para sumarlo como parada fija con su horario habitual.\n• Direcciones manuales: también podés escribir cualquier dirección manualmente; al guardar, el motor Argentina v2 la geocodifica automáticamente (📍).\n• Enlace de Google Maps / My Maps: si ya tenés un mapa armado en Google My Maps, pegá el link para tener el botón verde "🗺️ Abrir link Google Maps guardado" siempre a mano.'
+            },
+            {
+                subtitulo: 'Carga a Google Maps y División Automática en Tramos',
+                detalle: '• Selector "Fijas + Pedidos" vs "Solo Fijas": elegí si querés mandar solo las paradas fijas de la plantilla o combinarlas con todos los pedidos activos que coincidan con esa zona/localidades.\n• Límite de Google Maps resuelto: Google Maps admite hasta 10 paradas por URL. Cuando tu ruta tiene más de 10 paradas, el sistema ordena desde Depósito Mix Point (Ituzaingó) y crea botones azules automáticos "🧭 Tramo 1 (1–10)", "🧭 Tramo 2 (11–20)", etc., enlazando la última parada de un tramo con el inicio del siguiente.'
+            },
+            {
+                subtitulo: 'Aplicar a Pedidos del Día y Control de Materiales',
+                detalle: '• ⚡ Aplicar a pedidos de la zona: asigna en un solo clic a todos los pedidos activos coincidentes la ruta predeterminada, su zona, franja horaria, repartidor habitual y fecha de hoy (si no tenían día cargado).\n• 📦 Ver materiales: salta directamente a Salida de Materiales filtrando únicamente los pedidos de esa ruta.'
+            }
+        ],
+        tips: [
+            'Cargá todas las localidades clave separadas por coma (ej. Haedo, El Palomar, Caseros) para que el cruce automático detecte los pedidos aunque el cliente no tenga la macro-zona elegida.',
+            'Usá los botones de flecha (↑ / ↓) en el editor de ruta para fijar el orden exacto de tus paradas fijas antes de guardar.'
         ]
     },
     {
@@ -341,9 +496,13 @@ export const SECCIONES_MANUAL = [
         id: 'remitos',
         titulo: 'Remitos Comerciales',
         ruta: '/remitos',
+        rutasRelacionadas: [
+            { label: '🗂️ Organización Logística', ruta: '/logistica' }
+        ],
         iconoKey: 'IconRemito',
         color: '#10b981',
-        resumen: 'Emisión mayorista con escalas automáticas (1/5/10/25/30 kg), Link/QR de Mercado Pago, impresión A4, etiquetas y WhatsApp.',
+        esNuevo: true,
+        resumen: 'Emisión mayorista con escalas automáticas (1/5/10/25/30 kg), programación de zona/día/horario, Link/QR de Mercado Pago, A4, etiquetas y WhatsApp.',
         imagen: '/manual/remitos-deposito.png',
         videoTutorial: {
             titulo: 'Emisión y circuito completo de un Remito',
@@ -358,9 +517,9 @@ export const SECCIONES_MANUAL = [
                     badge: 'Paso 1 de 4'
                 },
                 {
-                    titulo: '2. Envío instantáneo al Depósito Kanban',
-                    subtitulo: 'Al guardar, el pedido aparece en vivo en el tablero de depósito sin recargar la página.',
-                    narracion: 'Apenas confirmás el remito, viaja en tiempo real al tablero del depósito y se geocodifica la dirección de entrega.',
+                    titulo: '2. Programación y envío en vivo al Depósito Kanban',
+                    subtitulo: 'Indicá opcionalmente día, franja, horario o zona; al guardar aparece al instante en Depósito y Organizador.',
+                    narracion: 'Podés definir día, franja horaria y zona al emitir o editar; apenas confirmás el remito, viaja en tiempo real al tablero del depósito.',
                     duracionSeg: 6,
                     focus: { x: 38, y: 60, scale: 1.42 },
                     badge: 'Paso 2 de 4'
@@ -389,8 +548,16 @@ export const SECCIONES_MANUAL = [
                 detalle: '1. Clic en "+ Nuevo Remito".\n2. Seleccioná el Cliente: autocompleta CUIT, dirección, teléfono y saldo actual de cuenta corriente.\n3. Añadí Productos: buscá por nombre o código; las escalas de 1, 5, 10, 25 y 30 kg ajustan el precio unitario por volumen.\n4. Indicá bultos, observaciones o marca de carga frágil.\n5. Al guardar, entra al tablero de Depósito en tiempo real y dispara geocodificación automática de entrega.'
             },
             {
-                subtitulo: 'Cobro con Mercado Pago, A4, Etiquetas y WhatsApp',
-                detalle: '• Link / QR Mercado Pago: genera enlace de pago vinculado al remito para conciliación automática.\n• Impresión A4 y Etiquetas: comprobante con QR de seguimiento y rótulos de bultos listos para imprimir.\n• Comprobante con Foto: adjuntá foto y nombre de quien recibió desde Remitos o Mi Ruta.'
+                subtitulo: 'Programación Logística al Emitir o Editar',
+                detalle: '• Tanto en "+ Nuevo Remito" como en "Editar Remito" disponés de 4 campos opcionales: 📅 Día de entrega, ⏰ Franja horaria (Mañana / Mediodía / Tarde / Todo el día), 🕐 Horario puntual (ej. 10:00 a 12:00) y 📍 Zona logística (o Automática según dirección).\n• Completarlos ordena el pedido al instante en el Organizador de **Organización Logística (`/logistica`)** y muestra las etiquetas de prioridad en el Depósito Kanban.'
+            },
+            {
+                subtitulo: 'Repetir Pedido, Selectores Inteligentes, Filtro por Macro-Zona y Preferencia de Vista',
+                detalle: '• Selectores rápidos de Cliente y Producto: buscá sin importar acentos (ej. "mani", "arandanos", "caju"), por CUIT/código, localidad o teléfono, y navegá con ↑/↓, Enter y Esc (sin cerrar el modal).\n• 🔁 Repetir pedido: en cualquier remito (tarjetas, tabla, móvil o detalle) podés clonar cliente, dirección, zona, franja horaria y productos en un nuevo remito con fecha de hoy y precios actualizados automáticamente a la lista vigente.\n• Filtro por Macro-Zona y Limpiar Filtros: filtrá el listado al instante por Zona Oeste, CABA, Zona Sur, Zona Norte o Interior, y limpiá búsqueda/filtros con un clic.\n• Vista persistente: el sistema recuerda si preferís trabajar con Tarjetas Grandes o Tabla Clásica.'
+            },
+            {
+                subtitulo: 'Cobro con Mercado Pago, A4 2×2 B&N, Offline y WhatsApp',
+                detalle: '• Link / QR Mercado Pago: genera enlace de pago vinculado al remito para conciliación automática.\n• Impresión A4 y Etiquetas 2×2 B&N: comprobante con QR de seguimiento y plancha de 4 etiquetas por hoja A4 en blanco y negro listas para imprimir 100% en local (sin internet).\n• Modo Offline-First: los cambios de estado y pedidos se guardan localmente en el dispositivo y se sincronizan automáticamente al recuperar conexión.\n• Comprobante con Foto: adjuntá foto y nombre de quien recibió desde Remitos o Mi Ruta.'
             },
             {
                 subtitulo: 'Anulación Auditada',
@@ -398,18 +565,23 @@ export const SECCIONES_MANUAL = [
             }
         ],
         tips: [
+            'Usá "🔁 Repetir" en clientes habituales para cargar pedidos semanales o quincenales en segundos con precios al día.',
             'Revisá el saldo en cuenta corriente mostrado al elegir cliente antes de confirmar remitos a crédito.',
-            'Marcá "Frágil" en los datos de despacho cuando haya frascos o mercadería delicada para alertar al chofer en el mapa.'
+            'Si ya acordaste horario o día con el cliente al tomar el pedido, cargalo directo en el remito para evitar replanificaciones en depósito.'
         ]
     },
     {
         id: 'deposito',
         titulo: 'Preparación & Despacho (Depósito Kanban)',
         ruta: '/deposito-kanban',
+        rutasRelacionadas: [
+            { label: '📦 Salida de Materiales', ruta: '/logistica?vista=materiales' },
+            { label: '🚚 Mi Ruta (Repartidor)', ruta: '/mi-ruta' }
+        ],
         iconoKey: 'IconRecepcion',
         color: '#f59e0b',
         esNuevo: true,
-        resumen: 'Tablero Kanban sincronizado en vivo, cambio directo entre Kanban y Mapa de Pedidos, tarjetas móviles y picking FEFO.',
+        resumen: 'Tablero Kanban sincronizado en vivo con etiquetas de zona/horario, acceso directo a Salida de Materiales, vista Mapa y picking FEFO.',
         imagen: '/manual/remitos-deposito.png',
         videoTutorial: {
             titulo: 'Organización del armado y despacho en Depósito',
@@ -424,9 +596,9 @@ export const SECCIONES_MANUAL = [
                     badge: 'Paso 1 de 3'
                 },
                 {
-                    titulo: 'Etiquetas de bulto y detalle FEFO',
-                    subtitulo: 'Imprimí etiquetas de despacho y revisá qué lotes próximos a vencer corresponden priorizar.',
-                    narracion: 'Desde cada tarjeta accedés al detalle de armado y emitís etiquetas por bulto para identificar cada bolsa o caja.',
+                    titulo: 'Etiquetas de Zona/Horario, Bultos y Salida de Materiales',
+                    subtitulo: 'Cada tarjeta muestra zona, día y franja; usá "📦 Salida de Materiales" arriba para ver todos los kilos consolidados.',
+                    narracion: 'En cada tarjeta ves la zona, el día y el horario de entrega, y desde el botón superior Salida de Materiales consultás la planilla consolidada de kilos.',
                     duracionSeg: 6,
                     focus: { x: 62, y: 60, scale: 1.42 },
                     badge: 'Paso 2 de 3'
@@ -447,11 +619,16 @@ export const SECCIONES_MANUAL = [
                 detalle: '1. Pendiente: pedidos recién ingresados listos para tomar.\n2. En Preparación: fraccionamiento, pesaje y embalaje.\n3. Esperando Pago: pedidos armados pendientes de transferencia o validación MP.\n4. En Camino / Despacho: entregados al repartidor.\nEn celulares se muestran pestañas rápidas por columna para operar cómodo en el galpón.'
             },
             {
+                subtitulo: 'Acceso a Salida de Materiales, Filtros y Totales de Bultos',
+                detalle: '• Filtros rápidos en el tablero: filtrá por Macro-Zona, Franja Horaria, búsqueda sin acentos o "👤 Solo los míos" para enfocarte en tus pedidos.\n• Contador de bultos por columna: cada columna muestra la cantidad total de bultos junto al número de pedidos.\n• Botón "📦 Salida de Materiales": ubicado en la cabecera de Depósito Kanban, abre directamente la planilla consolidada de kilos a fraccionar y cargar en `/logistica?vista=materiales`.\n• Píldoras en tarjeta: cada tarjeta Kanban muestra ahora 📍 Zona, 📅 Día programado y ⏰ Franja o Horario puntual para que el equipo de galpón arme primero las entregas más urgentes.'
+            },
+            {
                 subtitulo: 'Vista Mapa Logístico Integrada',
                 detalle: 'El botón de cambio a Mapa abre ActiveOrdersMap directo dentro de Depósito para visualizar bultos, asignar choferes por localidad y revisar rutas.'
             }
         ],
         tips: [
+            'Revisá "📦 Salida de Materiales" al comenzar el turno para pesar de una sola vez todo el total por producto de la mañana.',
             'Etiquetá cada bulto antes de pasarlo a zona de carga para evitar confusiones cuando un mismo chofer lleva 10 o más entregas.'
         ]
     },
@@ -773,8 +950,8 @@ export const SECCIONES_MANUAL = [
                 detalle: '• Anti Fuerza Bruta: `/api/auth/login` limita intentos fallidos reiterados protegiendo las cuentas.\n• Cambio de Contraseña Propio: cualquier usuario conectado puede cambiar su clave actual desde el botón Preferencias (⚙️).\n• Roles y Permisos Granulares (/usuarios): Administrador, Ventas, Depósito y Repartidor, con control de acceso por módulo.'
             },
             {
-                subtitulo: 'Auditoría Inmutable, Proveedores y Gastos',
-                detalle: '• Historial / Auditoría (`/auditoria`): línea de tiempo con usuario, acción, entidad afectada e IP.\n• Proveedores (`/proveedores`) y Gastos (`/gastos`): padrón de productores/importadores, cuentas a pagar y registro clasificado de egresos para calcular el balance neto real.'
+                subtitulo: 'Auditoría Inmutable, Proveedores, Gastos y Exportación CSV',
+                detalle: '• Historial / Auditoría (`/auditoria`): línea de tiempo con usuario, acción, entidad afectada e IP.\n• Clientes (`/clientes`) y Proveedores (`/proveedores`): botón "🧾 Remito" directo desde cada cliente, pestaña de "Superan límite", "Cuentas a Pagar" en Proveedores y botón "✓ Saldar total" en 1 clic dentro de Cuenta Corriente.\n• Exportación CSV para Excel: descargá al instante los listados filtrados de Productos, Clientes, Proveedores, Gastos y movimientos de Cuenta Corriente (UTF-8 con separador punto y coma).\n• Gastos (`/gastos`): filtro por período (Este mes / Mes anterior / Todo) y chips clicables por categoría con totales.'
             },
             {
                 subtitulo: 'Modo Alta Visibilidad (Lectura Fácil)',

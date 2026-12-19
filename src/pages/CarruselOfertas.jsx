@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import client from '../api/client';
 import Modal from '../components/Modal';
 import { IconBuscar, IconPlus, IconCheck, IconEditar, IconClose } from '../components/Icons';
-import { obtenerImagenProducto } from '../utils/imagenProducto';
+import { obtenerImagenProducto, handleProductImgError } from '../utils/imagenProducto';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
@@ -316,8 +316,10 @@ export default function CarruselOfertas() {
                                         <img
                                             src={obtenerImagenProducto(item)}
                                             alt={item.nombre}
+                                            loading="lazy"
+                                            decoding="async"
                                             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                                            onError={(e) => { e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg'; }}
+                                            onError={handleProductImgError}
                                         />
                                     </div>
 
@@ -469,8 +471,10 @@ export default function CarruselOfertas() {
                                                     <img
                                                         src={obtenerImagenProducto(p)}
                                                         alt={p.nombre}
+                                                        loading="lazy"
+                                                        decoding="async"
                                                         style={{ width: 40, height: 40, objectFit: 'contain', borderRadius: 6, border: '1px solid #cbd5e1' }}
-                                                        onError={(e) => { e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg'; }}
+                                                        onError={handleProductImgError}
                                                     />
                                                     <div>
                                                         <div style={{ fontWeight: 600, fontSize: 13.5, color: '#1e293b' }}>

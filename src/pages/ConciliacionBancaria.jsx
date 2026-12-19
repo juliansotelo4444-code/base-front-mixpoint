@@ -70,14 +70,12 @@ export default function ConciliacionBancaria() {
             if (cuentaFiltro) params.set('cuenta_origen', cuentaFiltro);
             if (tipoFiltro !== 'todos') params.set('tipo_movimiento', tipoFiltro);
 
-            const [metData, movData, cliData] = await Promise.all([
+            const [metData, movData] = await Promise.all([
                 api.get('/conciliacion/metricas'),
-                api.get(`/conciliacion?${params.toString()}`),
-                api.get('/clientes')
+                api.get(`/conciliacion?${params.toString()}`)
             ]);
             setMetricas(metData);
             setMovimientos(movData);
-            setClientes(cliData);
         } catch (err) {
             console.error('Error cargando conciliaciones:', err);
         } finally {
@@ -87,6 +85,7 @@ export default function ConciliacionBancaria() {
 
     useEffect(() => {
         cargarConfigMp();
+        api.get('/clientes').then(setClientes).catch(err => console.error('Error cargando clientes:', err));
     }, []);
 
     useEffect(() => {

@@ -16,6 +16,7 @@ const ROLES = {
 export const MODULOS_SISTEMA = [
     { ruta: '/', label: 'Panel Principal (Dashboard)', icono: '📊', descripcion: 'Métricas generales, KPIs y accesos directos' },
     { ruta: '/remitos', label: 'Remitos y Facturación', icono: '📄', descripcion: 'Creación, edición y emisión de remitos' },
+    { ruta: '/logistica', label: 'Organización Logística', icono: '🗂️', descripcion: 'Organizador por Zonas/Días/Horarios, Salida de Materiales y Rutas Predeterminadas' },
     { ruta: '/mi-ruta', label: 'Mi Ruta de Reparto', icono: '🗺️', descripcion: 'Hoja de entregas móvil con Google Maps, WhatsApp y foto de entrega' },
     { ruta: '/deposito-kanban', label: 'Preparación & Despacho (Picking)', icono: '🚚', descripcion: 'Tablero logístico, armado de pedidos y tracking con chofer' },
     { ruta: '/pagos-mp', label: 'Movimientos Mercado Pago', icono: '💳', descripcion: 'Consulta en tiempo real de pagos entrantes (solo lectura para reparto)' },
@@ -36,9 +37,9 @@ export const MODULOS_SISTEMA = [
 ];
 
 const PERMISOS_DEFAULT_POR_ROL = {
-    ventas: ['/', '/remitos', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/productos', '/manual'],
-    deposito: ['/', '/deposito-kanban', '/mi-ruta', '/recepciones', '/produccion', '/productos', '/manual'],
-    administracion: ['/', '/remitos', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/proveedores', '/gastos', '/conciliacion', '/reportes-diarios', '/productos', '/manual'],
+    ventas: ['/', '/remitos', '/logistica', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/productos', '/manual'],
+    deposito: ['/', '/deposito-kanban', '/logistica', '/mi-ruta', '/recepciones', '/produccion', '/productos', '/manual'],
+    administracion: ['/', '/remitos', '/logistica', '/mi-ruta', '/pagos-mp', '/pedidos-web', '/retencion', '/catalogo-flyers', '/carrusel-ofertas', '/clientes', '/proveedores', '/gastos', '/conciliacion', '/reportes-diarios', '/productos', '/manual'],
     repartidor: ['/', '/mi-ruta', '/deposito-kanban', '/remitos', '/pagos-mp', '/clientes', '/manual'],
     admin: MODULOS_SISTEMA.map(m => m.ruta)
 };

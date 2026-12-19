@@ -3,8 +3,60 @@ import Modal from './Modal';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { buildGoogleMapsRouteUrl, esPedidoFragil } from '../utils/geocoding';
+import { getLocalOrderById, getMeta } from '../db/localDb';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(n || 0);
+
+async function buildLocalHojaDeRuta(remitoIds) {
+    const orders = (await Promise.all(remitoIds.map((id) => getLocalOrderById(id)))).filter(Boolean);
+    const equipo = (await getMeta('equipo')) || [];
+    const pickMap = new Map();
+
+    for (const r of orders) {
+        const items = Array.isArray(r.items) ? r.items : [];
+        for (const it of items) {
+            const key = Number(it.producto_id);
+            if (!Number.isFinite(key)) continue;
+            const prev = pickMap.get(key) || {
+                producto_id: key,
+                codigo: it.producto_codigo || it.codigo || '',
+                producto_nombre: it.producto_nombre || `Producto #${key}`,
+                unidad_medida: it.unidad_medida || 'kg',
+                total_cantidad: 0,
+                pedidosSet: new Set()
+            };
+            prev.total_cantidad += Number(it.cantidad) || 0;
+            prev.pedidosSet.add(r.id);
+            pickMap.set(key, prev);
+        }
+    }
+
+    const picking = Array.from(pickMap.values()).map((p) => ({
+        producto_id: p.producto_id,
+        codigo: p.codigo,
+        producto_nombre: p.producto_nombre,
+        unidad_medida: p.unidad_medida,
+        cantidad_pedidos: p.pedidosSet.size,
+        total_cantidad: Math.round(p.total_cantidad * 100) / 100
+    }));
+
+    const totalKilos = Math.round(orders.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 100) / 100;
+    const totalImporte = Math.round(orders.reduce((acc, r) => acc + (Number(r.total) || 0), 0) * 100) / 100;
+
+    return {
+        data: {
+            remitos: orders,
+            picking,
+            totales: {
+                cantidad_remitos: orders.length,
+                total_kilos: totalKilos,
+                total_importe: totalImporte
+            }
+        },
+        equipo,
+        isLocalFallback: true
+    };
+}
 
 export default function HojaDeRutaModal({ remitoIds, onClose }) {
     const { usuario } = useAuth();
@@ -12,6 +64,7 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
     const [usuariosEquipo, setUsuariosEquipo] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+    const [modoLocal, setModoLocal] = useState(false);
     const [tab, setTab] = useState('ambos'); // 'ambos', 'picking', 'reparto'
     const [filtroDriver, setFiltroDriver] = useState('todos'); // 'todos' | 'mio' | 'sin_asignar' | userId
 
@@ -19,6 +72,21 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
         async function cargar() {
             setLoading(true);
             setError('');
+            setModoLocal(false);
+
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                const local = await buildLocalHojaDeRuta(remitoIds);
+                if (local.data.remitos.length > 0) {
+                    setData(local.data);
+                    setUsuariosEquipo(local.equipo);
+                    setModoLocal(true);
+                } else {
+                    setError('Sin conexión y sin pedidos guardados localmente.');
+                }
+                setLoading(false);
+                return;
+            }
+
             try {
                 const [res, resUsers] = await Promise.all([
                     client.post('/remitos/hoja-de-ruta', { remito_ids: remitoIds }),
@@ -27,7 +95,14 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
                 setData(res.data);
                 setUsuariosEquipo(Array.isArray(resUsers.data) ? resUsers.data : []);
             } catch (err) {
-                setError(err.response?.data?.error || 'Error al generar la hoja de ruta.');
+                const local = await buildLocalHojaDeRuta(remitoIds);
+                if (local.data.remitos.length > 0) {
+                    setData(local.data);
+                    setUsuariosEquipo(local.equipo);
+                    setModoLocal(true);
+                } else {
+                    setError(err.response?.data?.error || 'Error al generar la hoja de ruta.');
+                }
             } finally {
                 setLoading(false);
             }
@@ -94,6 +169,11 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
             width={940}
         >
             <div className="stack gap-md">
+                {modoLocal && (
+                    <div className="no-print" style={{ background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A', borderRadius: 8, padding: '8px 12px', fontSize: 12.5, fontWeight: 700 }}>
+                        📡 Vista generada 100% en local desde IndexedDB (sin conexión al servidor).
+                    </div>
+                )}
                 {/* Selector de repartidor + Google Maps (no se imprime) */}
                 <div className="spread no-print" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 10, background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '10px 14px', borderRadius: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

@@ -5,7 +5,7 @@ import VoiceSearchButton from '../components/VoiceSearchButton';
 import { IconBuscar, IconFlyer } from '../components/Icons';
 import CatalogoImprimibleModal from '../components/CatalogoImprimibleModal';
 import catalogoOficialData from '../data/catalogo_completo.json';
-import { obtenerImagenProducto } from '../utils/imagenProducto';
+import { obtenerImagenProducto, handleProductImgError } from '../utils/imagenProducto';
 import { generarHojasCatalogo } from '../utils/catalogoPaginacion';
 
 const fmtMoney = (n) =>
@@ -202,11 +202,14 @@ export default function CatalogoFlyers() {
 
     useKanbanSocket(handleEventoSocket);
 
-    // Carga inicial y recarga al reenfocar la ventana del navegador
+    // Carga inicial y recarga con throttle de 2 min al reenfocar (Socket.IO ya actualiza cambios en vivo)
     useEffect(() => {
+        let lastFetch = Date.now();
         cargarProductosDesdeBD();
 
         const onFocus = () => {
+            if (!navigator.onLine || Date.now() - lastFetch < 120000) return;
+            lastFetch = Date.now();
             cargarProductosDesdeBD();
         };
         window.addEventListener('focus', onFocus);
@@ -612,9 +615,8 @@ export default function CatalogoFlyers() {
                                                 alt={p.nombre}
                                                 style={{ width: '100%', height: '100%', objectFit: 'contain', padding: 8 }}
                                                 loading="lazy"
-                                                onError={e => {
-                                                    e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg';
-                                                }}
+                                                decoding="async"
+                                                onError={handleProductImgError}
                                             />
 
                                             {/* BADGES SUPERPUESTOS */}
@@ -739,10 +741,10 @@ export default function CatalogoFlyers() {
                                                         <img
                                                             src={obtenerImagenProducto(p)}
                                                             alt={p.nombre}
+                                                            loading="lazy"
+                                                            decoding="async"
                                                             style={{ width: 42, height: 42, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0', background: '#f8fafc' }}
-                                                            onError={e => {
-                                                                e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg';
-                                                            }}
+                                                            onError={handleProductImgError}
                                                         />
                                                     </td>
                                                     <td className="mono text-xs">{p.codigo || `MP-${p.id}`}</td>
@@ -1118,10 +1120,10 @@ export default function CatalogoFlyers() {
                                                                     <img
                                                                         src={obtenerImagenProducto(p)}
                                                                         alt={p.nombre}
+                                                                        loading="lazy"
+                                                                        decoding="async"
                                                                         style={{ maxHeight: '100%', maxWidth: '100%', objectFit: 'contain' }}
-                                                                        onError={e => {
-                                                                            e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg';
-                                                                        }}
+                                                                        onError={handleProductImgError}
                                                                     />
                                                                 </div>
 
@@ -1280,8 +1282,10 @@ export default function CatalogoFlyers() {
                                         <img
                                             src={obtenerImagenProducto(p)}
                                             alt=""
+                                            loading="lazy"
+                                            decoding="async"
                                             style={{ width: 26, height: 26, objectFit: 'contain', borderRadius: 4, background: '#fff', border: '1px solid #e2e8f0', padding: 1 }}
-                                            onError={e => { e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg'; }}
+                                            onError={handleProductImgError}
                                         />
                                         <span style={{ flex: 1, fontSize: 13, fontWeight: 500 }}>{p.nombre}</span>
                                         <strong className="mono" style={{ fontSize: 12 }}>{fmtMoney(p.precio_venta)}</strong>
@@ -1379,10 +1383,10 @@ export default function CatalogoFlyers() {
                                     <img
                                         src={obtenerImagenProducto(p)}
                                         alt={p.nombre}
+                                        loading="lazy"
+                                        decoding="async"
                                         style={{ width: 50, height: 50, objectFit: 'contain', borderRadius: 6, background: '#fff', padding: 2, flexShrink: 0, border: '1px solid #C9A227' }}
-                                        onError={e => {
-                                            e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg';
-                                        }}
+                                        onError={handleProductImgError}
                                     />
                                     <div style={{ flex: 1, minWidth: 0 }}>
                                         <div style={{ fontWeight: 700, fontSize: 14, color: '#FFFFFF', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

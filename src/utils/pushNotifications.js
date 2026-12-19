@@ -30,6 +30,8 @@ export function esIOSNoInstalado() {
 
 async function obtenerRegistration() {
     if (!('serviceWorker' in navigator)) return null;
+    const existente = await navigator.serviceWorker.getRegistration('/');
+    if (existente) return existente;
     await navigator.serviceWorker.register('/sw.js');
     return navigator.serviceWorker.ready;
 }

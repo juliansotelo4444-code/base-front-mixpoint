@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import Modal from '../components/Modal';
@@ -7,7 +8,8 @@ import AjusteMasivoPreciosModal from '../components/AjusteMasivoPreciosModal';
 import SugeridorComprasModal from '../components/SugeridorComprasModal';
 import VoiceSearchButton from '../components/VoiceSearchButton';
 import { IconPlus, IconBuscar, IconEditar } from '../components/Icons';
-import { obtenerImagenProducto } from '../utils/imagenProducto';
+import { obtenerImagenProducto, handleProductImgError } from '../utils/imagenProducto';
+import { exportToCsv } from '../utils/csvExport';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
@@ -64,13 +66,16 @@ function comprimirImagen(file, maxWidth = 800, maxHeight = 800, quality = 0.82) 
 
 export default function Productos() {
     const { usuario } = useAuth();
+    const [searchParams] = useSearchParams();
+    const urlQ = searchParams.get('q') || '';
     const [productos, setProductos] = useState([]);
     const [ajusteMasivoOpen, setAjusteMasivoOpen] = useState(false);
     const [sugeridorOpen, setSugeridorOpen] = useState(false);
     const [categorias, setCategorias] = useState([]);
-    const [q, setQ] = useState('');
+    const [q, setQ] = useState(urlQ);
     const [categoriaFiltro, setCategoriaFiltro] = useState('');
     const [soloBajoStock, setSoloBajoStock] = useState(false);
+    const [soloSinStock, setSoloSinStock] = useState(false);
     const [loading, setLoading] = useState(true);
     const [modalOpen, setModalOpen] = useState(false);
     const [editando, setEditando] = useState(null);
@@ -82,6 +87,8 @@ export default function Productos() {
     const [ajusteLoteId, setAjusteLoteId] = useState('');
     const [ajusteLotesDisponibles, setAjusteLotesDisponibles] = useState([]);
     const [ajusteVencimiento, setAjusteVencimiento] = useState('');
+    const [guardandoAjuste, setGuardandoAjuste] = useState(false);
+    const [errorAjuste, setErrorAjuste] = useState('');
     const [verPreciosId, setVerPreciosId] = useState(null);
     const [subiendoImagen, setSubiendoImagen] = useState(false);
     const [finderOpen, setFinderOpen] = useState(false);
@@ -90,6 +97,8 @@ export default function Productos() {
     const [savingPriceId, setSavingPriceId] = useState(null);
     const [productoAEliminar, setProductoAEliminar] = useState(null);
     const [eliminando, setEliminando] = useState(false);
+    const [guardando, setGuardando] = useState(false);
+    const reqSeqRef = useRef(0);
     const [ordenCampo, setOrdenCampo] = useState('nombre'); // 'nombre', 'precio_venta', 'stock_actual', 'codigo', 'categoria', 'precio_compra'
     const [ordenDir, setOrdenDir] = useState('asc'); // 'asc', 'desc'
 
@@ -114,7 +123,9 @@ export default function Productos() {
     }
 
     const productosProcesados = useMemo(() => {
-        const list = [...productos];
+        const list = soloSinStock
+            ? productos.filter(p => (Number(p.stock_actual) || 0) <= 0)
+            : [...productos];
         list.sort((a, b) => {
             if (ordenCampo === 'nombre') {
                 const valA = (a.nombre || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
@@ -149,7 +160,52 @@ export default function Productos() {
             return 0;
         });
         return list;
-    }, [productos, ordenCampo, ordenDir]);
+    }, [productos, ordenCampo, ordenDir, soloSinStock]);
+
+    const kpisProductos = useMemo(() => {
+        let bajoMinimo = 0;
+        let sinStock = 0;
+        let valuacionVisible = 0;
+        for (const p of productos) {
+            const st = Number(p.stock_actual) || 0;
+            const min = Number(p.stock_minimo) || 0;
+            if (st <= 0) sinStock += 1;
+            if (st <= min) bajoMinimo += 1;
+        }
+        for (const p of productosProcesados) {
+            const st = Math.max(0, Number(p.stock_actual) || 0);
+            const unit = Number(p.precio_compra) || Number(p.precio_venta) || 0;
+            valuacionVisible += st * unit;
+        }
+        return { bajoMinimo, sinStock, valuacionVisible };
+    }, [productos, productosProcesados]);
+
+    function exportarProductosCsv() {
+        exportToCsv(
+            'productos_stock_mixpoint',
+            ['Código', 'Producto', 'Categoría', 'Stock', 'Unidad', 'Stock Mínimo', 'Costo', 'Precio 1kg', 'Precio 5kg', 'Precio 10kg', 'Precio 25kg', 'Precio 30kg', 'Margen %'],
+            productosProcesados.map(p => {
+                const costo = Number(p.precio_compra) || 0;
+                const venta = Number(p.precio_venta) || 0;
+                const margen = costo > 0 ? (((venta - costo) / costo) * 100).toFixed(1) : '';
+                return [
+                    p.codigo || `MP-${p.id}`,
+                    p.nombre || '',
+                    p.categoria_nombre || '',
+                    Number(p.stock_actual || 0),
+                    p.unidad_medida || 'kg',
+                    Number(p.stock_minimo || 0),
+                    costo,
+                    venta,
+                    Number(p.precio_5kg) || 0,
+                    Number(p.precio_10kg) || 0,
+                    Number(p.precio_25kg) || 0,
+                    Number(p.precio_30kg) || 0,
+                    margen
+                ];
+            })
+        );
+    }
 
     function confirmarEliminar(p) {
         setProductoAEliminar(p);
@@ -227,17 +283,24 @@ export default function Productos() {
     }
 
     async function cargar() {
+        const seq = ++reqSeqRef.current;
         setLoading(true);
-        const { data } = await client.get('/productos', {
-            params: {
-                q: q || undefined,
-                categoria_id: categoriaFiltro || undefined,
-                activo: 1,
-                bajo_stock: soloBajoStock ? 1 : undefined
-            }
-        });
-        setProductos(data);
-        setLoading(false);
+        try {
+            const { data } = await client.get('/productos', {
+                params: {
+                    q: q || undefined,
+                    categoria_id: categoriaFiltro || undefined,
+                    activo: 1,
+                    bajo_stock: soloBajoStock ? 1 : undefined
+                }
+            });
+            if (seq !== reqSeqRef.current) return;
+            setProductos(data);
+        } catch (err) {
+            if (seq === reqSeqRef.current) console.error('Error cargando productos:', err);
+        } finally {
+            if (seq === reqSeqRef.current) setLoading(false);
+        }
     }
 
     async function cargarCategorias() {
@@ -247,7 +310,10 @@ export default function Productos() {
 
     useEffect(() => { cargarCategorias(); }, []);
     useEffect(() => {
-        const t = setTimeout(cargar, 250);
+        if (urlQ) setQ(prev => (prev === urlQ ? prev : urlQ));
+    }, [urlQ]);
+    useEffect(() => {
+        const t = setTimeout(cargar, 350);
         return () => clearTimeout(t);
     }, [q, categoriaFiltro, soloBajoStock]);
 
@@ -282,7 +348,9 @@ export default function Productos() {
 
     async function guardar(e) {
         e.preventDefault();
+        if (guardando) return;
         setError('');
+        setGuardando(true);
         try {
             const payload = {
                 ...form,
@@ -298,12 +366,19 @@ export default function Productos() {
                 badge_carrusel: form.badge_carrusel || '🔥 OFERTA',
                 precio_oferta: form.precio_oferta ? Number(form.precio_oferta) : null,
             };
-            if (editando) await client.put(`/productos/${editando.id}`, payload);
-            else await client.post('/productos', payload);
+            if (editando) {
+                const { data } = await client.put(`/productos/${editando.id}`, payload);
+                setProductos(prev => prev.map(p => (Number(p.id) === Number(editando.id) ? { ...p, ...payload, ...(data?.id ? data : {}) } : p)));
+            } else {
+                const { data } = await client.post('/productos', payload);
+                if (data?.id) setProductos(prev => [data, ...prev]);
+                else await cargar();
+            }
             setModalOpen(false);
-            cargar();
         } catch (err) {
             setError(err.response?.data?.error || 'Error al guardar el producto.');
+        } finally {
+            setGuardando(false);
         }
     }
 
@@ -313,6 +388,7 @@ export default function Productos() {
         setAjusteMotivo('');
         setAjusteLoteId('');
         setAjusteVencimiento('');
+        setErrorAjuste('');
         setAjusteLotesDisponibles([]);
         try {
             const { data } = await client.get(`/productos/${p.id}`);
@@ -324,18 +400,27 @@ export default function Productos() {
 
     async function guardarAjuste(e) {
         e.preventDefault();
+        if (guardandoAjuste) return;
         const cantidad = Number(ajusteCantidad);
         if (!cantidad) return;
-        await client.post(`/productos/${ajusteProducto.id}/ajuste-stock`, {
-            cantidad,
-            motivo: ajusteMotivo || 'Ajuste manual',
-            lote_id: ajusteLoteId || null,
-            fecha_vencimiento: ajusteVencimiento || null
-        });
-        setAjusteProducto(null);
-        setAjusteCantidad('');
-        setAjusteMotivo('');
-        cargar();
+        setErrorAjuste('');
+        setGuardandoAjuste(true);
+        try {
+            await client.post(`/productos/${ajusteProducto.id}/ajuste-stock`, {
+                cantidad,
+                motivo: ajusteMotivo || 'Ajuste manual',
+                lote_id: ajusteLoteId || null,
+                fecha_vencimiento: ajusteVencimiento || null
+            });
+            setAjusteProducto(null);
+            setAjusteCantidad('');
+            setAjusteMotivo('');
+            cargar();
+        } catch (err) {
+            setErrorAjuste(err.response?.data?.error || 'Error al aplicar el ajuste de stock.');
+        } finally {
+            setGuardandoAjuste(false);
+        }
     }
 
     return (
@@ -368,9 +453,65 @@ export default function Productos() {
                             </button>
                         </>
                     )}
+                    <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={exportarProductosCsv}
+                        disabled={productosProcesados.length === 0}
+                        style={{ fontSize: 13.5, fontWeight: 700 }}
+                        title="Descargar productos visibles en CSV compatible con Excel"
+                    >
+                        📥 Exportar CSV
+                    </button>
                     <button className="btn btn-primary" onClick={abrirNuevo} style={{ fontSize: 14 }}>
                         <IconPlus /> Nuevo producto
                     </button>
+                </div>
+            </div>
+
+            {/* FRANJA RESUMEN DE INVENTARIO (CLIENT-SIDE, 0 REQUESTS EXTRA) */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 10 }}>
+                <div className="card" style={{ padding: '12px 14px' }}>
+                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>En vista</div>
+                    <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 2 }}>{productosProcesados.length}</div>
+                </div>
+                <button
+                    type="button"
+                    className="card"
+                    onClick={() => setSoloBajoStock(prev => !prev)}
+                    style={{
+                        padding: '12px 14px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        border: soloBajoStock ? '2px solid #D97706' : '1px solid var(--color-border)',
+                        background: soloBajoStock ? '#FFFBEB' : 'var(--color-surface)'
+                    }}
+                    title="Clic para filtrar por bajo stock mínimo"
+                >
+                    <div className="text-xs" style={{ fontWeight: 700, textTransform: 'uppercase', color: '#B45309' }}>⚠️ Bajo stock mín.</div>
+                    <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 2, color: '#B45309' }}>{kpisProductos.bajoMinimo}</div>
+                </button>
+                <button
+                    type="button"
+                    className="card"
+                    onClick={() => setSoloSinStock(prev => !prev)}
+                    style={{
+                        padding: '12px 14px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        border: soloSinStock ? '2px solid #DC2626' : '1px solid var(--color-border)',
+                        background: soloSinStock ? '#FEF2F2' : 'var(--color-surface)'
+                    }}
+                    title="Clic para filtrar productos con stock <= 0"
+                >
+                    <div className="text-xs" style={{ fontWeight: 700, textTransform: 'uppercase', color: '#B91C1C' }}>🛑 Sin stock (&le; 0)</div>
+                    <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 2, color: '#B91C1C' }}>{kpisProductos.sinStock}</div>
+                </button>
+                <div className="card" style={{ padding: '12px 14px' }}>
+                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Valuación visible</div>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, marginTop: 2, color: 'var(--color-primary-dark)' }}>
+                        {fmtMoney(kpisProductos.valuacionVisible)}
+                    </div>
                 </div>
             </div>
 
@@ -422,6 +563,21 @@ export default function Productos() {
                             <input type="checkbox" checked={soloBajoStock} onChange={e => setSoloBajoStock(e.target.checked)} />
                             <span>Solo stock bajo mínimo</span>
                         </label>
+                        {(q || categoriaFiltro || soloBajoStock || soloSinStock) && (
+                            <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => {
+                                    setQ('');
+                                    setCategoriaFiltro('');
+                                    setSoloBajoStock(false);
+                                    setSoloSinStock(false);
+                                }}
+                                style={{ color: 'var(--color-danger)', fontWeight: 700 }}
+                            >
+                                ✕ Limpiar filtros
+                            </button>
+                        )}
                     </div>
                 </div>
 
@@ -498,10 +654,10 @@ export default function Productos() {
                                             <img
                                                 src={obtenerImagenProducto(p)}
                                                 alt={p.nombre}
+                                                loading="lazy"
+                                                decoding="async"
                                                 style={{ width: 36, height: 36, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0', background: '#f8fafc', padding: 1 }}
-                                                onError={e => {
-                                                    e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg';
-                                                }}
+                                                onError={handleProductImgError}
                                             />
                                         </td>
                                         <td className="mono text-sm col-codigo" style={{ color: 'var(--color-text-muted)' }}>
@@ -704,8 +860,10 @@ export default function Productos() {
                                     <img
                                         src={obtenerImagenProducto(p)}
                                         alt={p.nombre}
+                                        loading="lazy"
+                                        decoding="async"
                                         style={{ width: 48, height: 48, objectFit: 'contain', borderRadius: 6, border: '1px solid #e2e8f0', background: '#f8fafc', padding: 2, flexShrink: 0 }}
-                                        onError={e => { e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg'; }}
+                                        onError={handleProductImgError}
                                     />
                                     <div style={{ flex: 1, minWidth: 0 }}>
                                         <div 
@@ -854,8 +1012,9 @@ export default function Productos() {
                                         <img
                                             src={form.imagen}
                                             alt="Portada"
+                                            decoding="async"
                                             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                                            onError={(e) => { e.target.src = '/catalogo/ilustraciones/mixpoint_generico.svg'; }}
+                                            onError={handleProductImgError}
                                         />
                                     ) : (
                                         <span style={{ fontSize: 26, opacity: 0.4 }}>🥜</span>
@@ -1025,7 +1184,9 @@ export default function Productos() {
                             ) : <div />}
                             <div className="row gap-sm">
                                 <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>Cancelar</button>
-                                <button type="submit" className="btn btn-primary">Guardar producto</button>
+                                <button type="submit" className="btn btn-primary" disabled={guardando}>
+                                    {guardando ? 'Guardando…' : 'Guardar producto'}
+                                </button>
                             </div>
                         </div>
                     </form>
@@ -1036,6 +1197,7 @@ export default function Productos() {
             {ajusteProducto && (
                 <Modal title={`Ajustar stock — ${ajusteProducto.nombre}`} onClose={() => setAjusteProducto(null)} width={480}>
                     <form onSubmit={guardarAjuste} className="stack gap-md">
+                        {errorAjuste && <div className="alert-banner error">{errorAjuste}</div>}
                         <p className="text-sm muted">
                             Stock actual registrado: <strong className="mono">{ajusteProducto.stock_actual} {ajusteProducto.unidad_medida}</strong>.
                             Ingresá un valor positivo para sumar o negativo para restar (mermas, roturas, etc.).
@@ -1086,8 +1248,10 @@ export default function Productos() {
                             <input placeholder="Ej: merma, rotura de bolsa, conteo físico" value={ajusteMotivo} onChange={e => setAjusteMotivo(e.target.value)} />
                         </div>
                         <div className="row gap-sm" style={{ justifyContent: 'flex-end' }}>
-                            <button type="button" className="btn btn-secondary" onClick={() => setAjusteProducto(null)}>Cancelar</button>
-                            <button type="submit" className="btn btn-primary">Aplicar ajuste</button>
+                            <button type="button" className="btn btn-secondary" onClick={() => setAjusteProducto(null)} disabled={guardandoAjuste}>Cancelar</button>
+                            <button type="submit" className="btn btn-primary" disabled={guardandoAjuste}>
+                                {guardandoAjuste ? 'Aplicando…' : 'Aplicar ajuste'}
+                            </button>
                         </div>
                     </form>
                 </Modal>

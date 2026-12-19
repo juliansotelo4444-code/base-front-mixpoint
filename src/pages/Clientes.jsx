@@ -1,8 +1,10 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
 import client from '../api/client';
 import Modal from '../components/Modal';
 import CuentaCorrienteModal from '../components/CuentaCorrienteModal';
 import { IconPlus, IconBuscar, IconEditar, IconBaja } from '../components/Icons';
+import { exportToCsv } from '../utils/csvExport';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
@@ -46,24 +48,46 @@ const emptyForm = {
 };
 
 export default function Clientes() {
+    const [searchParams] = useSearchParams();
+    const urlQ = searchParams.get('q') || '';
+    const urlTab = searchParams.get('tab') || '';
     const [clientes, setClientes] = useState([]);
-    const [q, setQ] = useState('');
+    const [q, setQ] = useState(urlQ);
+    const [listaFiltro, setListaFiltro] = useState('');
     const [loading, setLoading] = useState(true);
-    const [tabVista, setTabVista] = useState('todos'); // 'todos' | 'deudores'
+    const [tabVista, setTabVista] = useState(() => (urlTab === 'deudores' ? 'deudores' : 'todos')); // 'todos' | 'deudores' | 'limite'
     const [modalOpen, setModalOpen] = useState(false);
     const [clienteCtaCte, setClienteCtaCte] = useState(null);
     const [editando, setEditando] = useState(null);
     const [form, setForm] = useState(emptyForm);
     const [error, setError] = useState('');
+    const [guardando, setGuardando] = useState(false);
+    const reqSeqRef = useRef(0);
 
     async function cargar() {
+        const seq = ++reqSeqRef.current;
         setLoading(true);
-        const { data } = await client.get('/clientes', { params: { q: q || undefined, activo: 1 } });
-        setClientes(data);
-        setLoading(false);
+        try {
+            const { data } = await client.get('/clientes', { params: { q: q || undefined, activo: 1 } });
+            if (seq !== reqSeqRef.current) return;
+            setClientes(data);
+        } catch (err) {
+            if (seq === reqSeqRef.current) console.error('Error cargando clientes:', err);
+        } finally {
+            if (seq === reqSeqRef.current) setLoading(false);
+        }
     }
 
-    useEffect(() => { const t = setTimeout(cargar, 250); return () => clearTimeout(t); }, [q]);
+    useEffect(() => {
+        if (urlQ) setQ(prev => (prev === urlQ ? prev : urlQ));
+    }, [urlQ]);
+
+    useEffect(() => {
+        if (urlTab === 'deudores') setTabVista('deudores');
+        else if (urlTab === 'todos') setTabVista('todos');
+    }, [urlTab]);
+
+    useEffect(() => { const t = setTimeout(cargar, 350); return () => clearTimeout(t); }, [q]);
 
     function abrirNuevo() {
         setEditando(null);
@@ -87,17 +111,23 @@ export default function Clientes() {
 
     async function guardar(e) {
         e.preventDefault();
+        if (guardando) return;
         setError('');
+        setGuardando(true);
         try {
             if (editando) {
-                await client.put(`/clientes/${editando.id}`, form);
+                const { data } = await client.put(`/clientes/${editando.id}`, form);
+                setClientes(prev => prev.map(c => (Number(c.id) === Number(editando.id) ? { ...c, ...form, ...(data?.id ? data : {}) } : c)));
             } else {
-                await client.post('/clientes', form);
+                const { data } = await client.post('/clientes', form);
+                if (data?.id) setClientes(prev => [data, ...prev]);
+                else await cargar();
             }
             setModalOpen(false);
-            cargar();
         } catch (err) {
             setError(err.response?.data?.error || 'Error al guardar el cliente.');
+        } finally {
+            setGuardando(false);
         }
     }
 
@@ -114,12 +144,47 @@ export default function Clientes() {
         [clientes]
     );
 
+    const clientesSuperanLimite = useMemo(
+        () => clientes
+            .filter(c => Number(c.limite_credito) > 0 && Number(c.saldo_cuenta) > Number(c.limite_credito))
+            .sort((a, b) => (Number(b.saldo_cuenta) - Number(b.limite_credito)) - (Number(a.saldo_cuenta) - Number(a.limite_credito))),
+        [clientes]
+    );
+
     const totalDeudaCalle = useMemo(
         () => clientesConDeuda.reduce((acc, c) => acc + (Number(c.saldo_cuenta) || 0), 0),
         [clientesConDeuda]
     );
 
-    const listaMostrar = tabVista === 'deudores' ? clientesConDeuda : clientes;
+    const baseLista = tabVista === 'deudores'
+        ? clientesConDeuda
+        : tabVista === 'limite'
+            ? clientesSuperanLimite
+            : clientes;
+
+    const listaMostrar = useMemo(
+        () => (listaFiltro ? baseLista.filter(c => (c.lista_precio || 'kg') === listaFiltro) : baseLista),
+        [baseLista, listaFiltro]
+    );
+
+    function exportarClientesCsv() {
+        exportToCsv(
+            'clientes_mixpoint',
+            ['Razón Social', 'CUIT', 'Condición IVA', 'Localidad', 'Dirección', 'Teléfono', 'Email', 'Lista de Precio', 'Saldo Cta. Cte.', 'Límite Crédito'],
+            listaMostrar.map(c => [
+                c.razon_social || '',
+                c.cuit || '',
+                c.condicion_iva || '',
+                c.localidad || '',
+                c.direccion || '',
+                c.telefono || '',
+                c.email || '',
+                LISTA_NOMBRES[c.lista_precio] || c.lista_precio || 'General',
+                Number(c.saldo_cuenta || 0).toFixed(2).replace('.', ','),
+                Number(c.limite_credito || 0).toFixed(2).replace('.', ',')
+            ])
+        );
+    }
 
     return (
         <div className="stack gap-lg">
@@ -131,7 +196,17 @@ export default function Clientes() {
                         <strong style={{ color: totalDeudaCalle > 0 ? '#B91C1C' : '#047857' }}>{fmtMoney(totalDeudaCalle)}</strong>
                     </p>
                 </div>
-                <button className="btn btn-primary" onClick={abrirNuevo}><IconPlus /> Nuevo cliente</button>
+                <div className="row gap-sm" style={{ flexWrap: 'wrap' }}>
+                    <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={exportarClientesCsv}
+                        disabled={listaMostrar.length === 0}
+                    >
+                        📥 Exportar CSV
+                    </button>
+                    <button className="btn btn-primary" onClick={abrirNuevo}><IconPlus /> Nuevo cliente</button>
+                </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -151,20 +226,53 @@ export default function Clientes() {
                 >
                     💸 Cuentas a Cobrar ({clientesConDeuda.length})
                 </button>
+                {clientesSuperanLimite.length > 0 && (
+                    <button
+                        type="button"
+                        className={`btn btn-sm ${tabVista === 'limite' ? 'btn-danger' : 'btn-secondary'}`}
+                        onClick={() => setTabVista('limite')}
+                        style={{ fontWeight: 700, borderColor: '#FCA5A5', color: tabVista === 'limite' ? '#FFFFFF' : '#B91C1C' }}
+                    >
+                        ⚠️ Superan límite ({clientesSuperanLimite.length})
+                    </button>
+                )}
             </div>
 
             <div className="card">
                 <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                    <div className="row gap-sm" style={{ maxWidth: 340, flex: 1 }}>
-                        <IconBuscar style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
-                        <input
-                            placeholder="Buscar por razón social, CUIT o email…"
-                            value={q}
-                            onChange={e => setQ(e.target.value)}
-                            style={{ border: 'none', outline: 'none', width: '100%', fontSize: 14, background: 'transparent' }}
-                        />
+                    <div className="row gap-sm" style={{ flex: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <div className="row gap-sm" style={{ maxWidth: 340, flex: 1, minWidth: 200 }}>
+                            <IconBuscar style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
+                            <input
+                                placeholder="Buscar por razón social, CUIT o email…"
+                                value={q}
+                                onChange={e => setQ(e.target.value)}
+                                style={{ border: 'none', outline: 'none', width: '100%', fontSize: 14, background: 'transparent' }}
+                            />
+                        </div>
+                        <select
+                            value={listaFiltro}
+                            onChange={e => setListaFiltro(e.target.value)}
+                            style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-border-strong)', fontSize: 13 }}
+                            title="Filtrar por lista de precio"
+                        >
+                            <option value="">Todas las listas</option>
+                            {Object.entries(LISTA_NOMBRES).map(([key, label]) => (
+                                <option key={key} value={key}>{label}</option>
+                            ))}
+                        </select>
+                        {(q || listaFiltro) && (
+                            <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => { setQ(''); setListaFiltro(''); }}
+                                style={{ color: 'var(--color-danger)', fontWeight: 700 }}
+                            >
+                                ✕ Limpiar
+                            </button>
+                        )}
                     </div>
-                    {tabVista === 'deudores' && (
+                    {(tabVista === 'deudores' || tabVista === 'limite') && (
                         <div style={{ fontSize: 13, fontWeight: 700, color: '#B91C1C' }}>
                             Total a cobrar: <span className="mono">{fmtMoney(totalDeudaCalle)}</span>
                         </div>
@@ -222,7 +330,15 @@ export default function Clientes() {
                                         )}
                                     </td>
                                     <td>
-                                        <div className="row gap-xs" style={{ justifyContent: 'flex-end' }}>
+                                        <div className="row gap-xs" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                                            <Link
+                                                to={`/remitos?nuevo=1&cliente_id=${c.id}`}
+                                                className="btn btn-secondary btn-sm"
+                                                style={{ textDecoration: 'none', fontWeight: 600 }}
+                                                title="Emitir un nuevo remito para este cliente"
+                                            >
+                                                🧾 Remito
+                                            </Link>
                                             {Number(c.saldo_cuenta) > 0 && (
                                                 <a
                                                     href={buildWaCobroUrl(c)}
@@ -341,7 +457,9 @@ export default function Clientes() {
                         </div>
                         <div className="row gap-sm" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
                             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>Cancelar</button>
-                            <button type="submit" className="btn btn-primary">Guardar cliente</button>
+                            <button type="submit" className="btn btn-primary" disabled={guardando}>
+                                {guardando ? 'Guardando…' : 'Guardar cliente'}
+                            </button>
                         </div>
                     </form>
                 </Modal>
