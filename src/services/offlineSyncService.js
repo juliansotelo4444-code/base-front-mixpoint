@@ -87,14 +87,14 @@ export function isOfflineQueueableMutation(method, url) {
         '/integraciones/'
     ];
     if (skipPrefixes.some((p) => path.startsWith(p))) return false;
-    if (path === '/remitos/hoja-de-ruta' || path === '/remitos/salida-materiales') return false;
+    if (path === '/remitos/hoja-de-ruta' || path === '/remitos/salida-materiales' || path === '/remitos/marcar-entregados-lote') return false;
     return true;
 }
 
 function buildKanbanFromOrders(orders) {
     const columnas = { pendiente: [], armando: [], listo: [] };
     const activos = orders
-        .filter((p) => !['facturado', 'cancelado', 'anulado'].includes(p.estado))
+        .filter((p) => !['entregado', 'facturado', 'cancelado', 'anulado'].includes(p.estado))
         .sort((a, b) => {
             const fa = String(a.fecha || '');
             const fb = String(b.fecha || '');
@@ -105,10 +105,10 @@ function buildKanbanFromOrders(orders) {
     for (const p of activos) {
         if (
             p.estado === 'en_preparacion' ||
-            (p.operario_asignado_id && p.estado !== 'en_camino' && p.estado !== 'entregado')
+            (p.operario_asignado_id && p.estado !== 'en_camino')
         ) {
             columnas.armando.push(p);
-        } else if (p.estado === 'en_camino' || p.estado === 'entregado') {
+        } else if (p.estado === 'en_camino') {
             columnas.listo.push(p);
         } else {
             columnas.pendiente.push(p);

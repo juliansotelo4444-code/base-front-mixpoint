@@ -4,9 +4,12 @@ import { getFechaHoyLocal, formatearFecha } from '../utils/fechas';
 import {
     ZONAS_MACRO,
     FRANJAS_HORARIAS,
+    DEPOSITO_MIXPOINT,
     getFranjaInfo,
     clasificarMacroZona,
-    extraerLocalidadDeDireccion
+    extraerLocalidadDeDireccion,
+    ordenarParadasMixtasDesdeDeposito,
+    buildGoogleMapsTramosEnOrden
 } from '../utils/geocoding';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', {
@@ -15,11 +18,18 @@ const fmtMoney = (n) => new Intl.NumberFormat('es-AR', {
     maximumFractionDigits: 0
 }).format(Number(n) || 0);
 
-const ESTADO_BADGE = {
-    pendiente: { label: 'Pendiente', bg: '#FEF3C7', color: '#92400E' },
-    en_preparacion: { label: 'En Prep.', bg: '#DBEAFE', color: '#1E40AF' },
-    esperando_pago: { label: 'Esp. Pago', bg: '#EDE9FE', color: '#5B21B6' },
-    en_camino: { label: 'En Camino', bg: '#FFEDD5', color: '#C2410C' }
+const MAPA_COLORS = [
+    { border: '#2563EB', bg: '#EFF6FF', badge: '#1D4ED8', text: '#1E3A8A' },
+    { border: '#059669', bg: '#ECFDF5', badge: '#047857', text: '#065F46' },
+    { border: '#7C3AED', bg: '#F5F3FF', badge: '#6D28D9', text: '#4C1D95' },
+    { border: '#EA580C', bg: '#FFF7ED', badge: '#C2410C', text: '#7C2D12' }
+];
+
+const ESTADOS_CHIP = {
+    pendiente: { label: '🟡 Pendiente', bg: '#FEF3C7', color: '#92400E' },
+    en_preparacion: { label: '🔵 En Prep.', bg: '#DBEAFE', color: '#1E40AF' },
+    esperando_pago: { label: '🟣 Esp. Pago', bg: '#EDE9FE', color: '#5B21B6' },
+    en_camino: { label: '🟠 En Camino', bg: '#FFEDD5', color: '#C2410C' }
 };
 
 function sinAcentos(str) {
@@ -30,13 +40,19 @@ function sinAcentos(str) {
         .trim();
 }
 
-function getFechaMananaLocal() {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+function hasCoords(r) {
+    const lat = r?.lat !== null && r?.lat !== undefined && r?.lat !== '' ? Number(r.lat) : NaN;
+    const lng = r?.lng !== null && r?.lng !== undefined && r?.lng !== '' ? Number(r.lng) : NaN;
+    return Number.isFinite(lat) && Number.isFinite(lng);
+}
+
+function getDireccionCompleta(r) {
+    const dir = String(r?.direccion_entrega || r?.cliente_direccion || '').trim() || 'Sin dirección';
+    const loc = extraerLocalidadDeDireccion(dir, r?.cliente_localidad || '');
+    if (loc && !sinAcentos(dir).includes(sinAcentos(loc))) {
+        return `${dir} · ${loc}`;
+    }
+    return dir;
 }
 
 export default function OrganizadorPedidosPanel({
@@ -44,742 +60,930 @@ export default function OrganizadorPedidosPanel({
     usuariosEquipo = [],
     rutasPredeterminadas = [],
     onUpdated,
+    onMarcarEntregado,
     onVerMaterialesGrupo,
-    onArmarTramos,
     onEnviarConductor,
+    onAbrirHojaA4,
     onVerRemito
 }) {
-    const [agruparPor, setAgruparPor] = useState('zona'); // 'zona' | 'repartidor' | 'dia'
-    const [grupoActivo, setGrupoActivo] = useState(''); // clave del grupo o '__todos__'
-    const [acordeonAbierto, setAcordeonAbierto] = useState({});
+    const [zonaActiva, setZonaActiva] = useState('');
     const [busqueda, setBusqueda] = useState('');
-    const [filtroDia, setFiltroDia] = useState('todos'); // 'todos' | 'hoy' | 'manana' | 'sin_fecha'
     const [soloSinChofer, setSoloSinChofer] = useState(false);
-    const [seleccionados, setSeleccionados] = useState([]);
-    const [guardandoId, setGuardandoId] = useState(null);
-    const [aplicandoLote, setAplicandoLote] = useState(false);
-    const [programandoId, setProgramandoId] = useState(null);
+    const [editandoId, setEditandoId] = useState(null);
+    const [guardandoFilaId, setGuardandoFilaId] = useState(null);
     const [horariosDraft, setHorariosDraft] = useState({});
+
+    // Estado del viaje que se arma en la columna derecha
+    const [paradaIds, setParadaIds] = useState([]);
+    const [driverViaje, setDriverViaje] = useState('');
+    const [fechaViaje, setFechaViaje] = useState('');
+    const [autoDistancia, setAutoDistancia] = useState(true);
+    const [guardandoViaje, setGuardandoViaje] = useState(false);
     const [aviso, setAviso] = useState('');
 
-    // Formulario de edición en lote
-    const [loteRepartidor, setLoteRepartidor] = useState('');
-    const [loteFecha, setLoteFecha] = useState('');
-    const [loteFranja, setLoteFranja] = useState('');
-    const [loteZona, setLoteZona] = useState('');
-
     const hoy = getFechaHoyLocal();
-    const manana = getFechaMananaLocal();
-    const qNorm = useMemo(() => sinAcentos(busqueda), [busqueda]);
 
-    const pedidosFiltrados = useMemo(() => {
+    const mostrarAviso = (txt) => {
+        setAviso(txt);
+        setTimeout(() => setAviso(''), 4000);
+    };
+
+    // Contadores de zonas
+    const zonasInfo = useMemo(() => {
+        const counts = new Map();
+        for (const r of remitos) {
+            const z = clasificarMacroZona(r);
+            counts.set(z, (counts.get(z) || 0) + 1);
+        }
+        const list = ZONAS_MACRO
+            .filter((z) => counts.has(z))
+            .map((z) => ({
+                key: z,
+                label: z === 'Interior / Otros' ? 'Otros' : z,
+                count: counts.get(z)
+            }));
+        for (const [z, c] of counts.entries()) {
+            if (!ZONAS_MACRO.includes(z)) {
+                list.push({ key: z, label: z, count: c });
+            }
+        }
+        return list;
+    }, [remitos]);
+
+    // Elegir la primera zona con pedidos por defecto (nunca apilar todas)
+    useEffect(() => {
+        if (zonasInfo.length === 0) return;
+        if (zonaActiva === '__todos__') return;
+        if (!zonasInfo.some((z) => z.key === zonaActiva)) {
+            setZonaActiva(zonasInfo[0].key);
+        }
+    }, [zonasInfo, zonaActiva]);
+
+    // Choferes que ya tienen pedidos asignados (para cargar su viaje en 1 clic)
+    const choferesConPedidos = useMemo(() => {
+        const map = new Map();
+        for (const r of remitos) {
+            if (!r.repartidor_asignado_id) continue;
+            const key = String(r.repartidor_asignado_id);
+            const prev = map.get(key) || { id: key, nombre: r.repartidor_nombre || `Chofer #${key}`, count: 0 };
+            prev.count += 1;
+            map.set(key, prev);
+        }
+        return Array.from(map.values());
+    }, [remitos]);
+
+    // Mapa rápido de remitos vivos por ID (mantiene datos frescos al actualizar filas)
+    const remitosMap = useMemo(() => {
+        const m = new Map();
+        for (const r of remitos) m.set(Number(r.id), r);
+        return m;
+    }, [remitos]);
+
+    // Si un pedido se marca entregado (acá o vía Socket.IO), sacarlo del viaje actual
+    useEffect(() => {
+        setParadaIds((prev) => {
+            if (prev.length === 0) return prev;
+            const next = prev.filter((id) => remitosMap.has(Number(id)));
+            return next.length === prev.length ? prev : next;
+        });
+    }, [remitosMap]);
+
+    // Paradas actuales del viaje en la columna derecha
+    const paradas = useMemo(
+        () => paradaIds.map((id) => remitosMap.get(Number(id))).filter(Boolean),
+        [paradaIds, remitosMap]
+    );
+
+    const posicionEnViaje = useMemo(() => {
+        const m = new Map();
+        paradas.forEach((p, idx) => m.set(Number(p.id), idx + 1));
+        return m;
+    }, [paradas]);
+
+    // Pedidos visibles en la columna izquierda
+    const pedidosVisibles = useMemo(() => {
+        const qNorm = sinAcentos(busqueda);
         return remitos.filter((r) => {
-            const fechaProg = r.fecha_entrega_programada ? String(r.fecha_entrega_programada).slice(0, 10) : '';
-            if (filtroDia === 'hoy' && fechaProg !== hoy) return false;
-            if (filtroDia === 'manana' && fechaProg !== manana) return false;
-            if (filtroDia === 'sin_fecha' && Boolean(fechaProg)) return false;
+            if (zonaActiva && zonaActiva !== '__todos__' && clasificarMacroZona(r) !== zonaActiva) return false;
             if (soloSinChofer && r.repartidor_asignado_id) return false;
             if (qNorm) {
                 const hay = (
-                    sinAcentos(r.numero).includes(qNorm) ||
-                    sinAcentos(r.cliente_nombre).includes(qNorm) ||
                     sinAcentos(r.direccion_entrega).includes(qNorm) ||
                     sinAcentos(r.cliente_direccion).includes(qNorm) ||
                     sinAcentos(r.cliente_localidad).includes(qNorm) ||
+                    sinAcentos(r.cliente_nombre).includes(qNorm) ||
+                    sinAcentos(r.numero).includes(qNorm) ||
                     sinAcentos(r.repartidor_nombre).includes(qNorm)
                 );
                 if (!hay) return false;
             }
             return true;
         });
-    }, [remitos, filtroDia, soloSinChofer, qNorm, hoy, manana]);
+    }, [remitos, zonaActiva, soloSinChofer, busqueda]);
 
-    const grupos = useMemo(() => {
-        const map = new Map();
-
-        for (const r of pedidosFiltrados) {
-            let clave = '';
-            let titulo = '';
-            let ordenGrupo = 50;
-
-            if (agruparPor === 'zona') {
-                clave = clasificarMacroZona(r);
-                titulo = `📍 ${clave}`;
-                ordenGrupo = ZONAS_MACRO.indexOf(clave);
-                if (ordenGrupo < 0) ordenGrupo = 99;
-            } else if (agruparPor === 'dia') {
-                const f = r.fecha_entrega_programada ? String(r.fecha_entrega_programada).slice(0, 10) : '';
-                if (!f) {
-                    clave = 'sin_fecha';
-                    titulo = '📅 Sin día';
-                    ordenGrupo = 99999999;
-                } else if (f === hoy) {
-                    clave = f;
-                    titulo = `📅 HOY (${formatearFecha(f)})`;
-                    ordenGrupo = 1;
-                } else if (f === manana) {
-                    clave = f;
-                    titulo = `📅 MAÑANA (${formatearFecha(f)})`;
-                    ordenGrupo = 2;
-                } else {
-                    clave = f;
-                    titulo = `📅 ${formatearFecha(f)}`;
-                    ordenGrupo = Number(f.replace(/-/g, '')) || 500;
-                }
-            } else {
-                clave = r.repartidor_asignado_id ? String(r.repartidor_asignado_id) : 'sin_asignar';
-                titulo = r.repartidor_nombre ? `🚚 ${r.repartidor_nombre}` : '🟡 Sin chofer';
-                ordenGrupo = r.repartidor_asignado_id ? 10 : 999;
-            }
-
-            if (!map.has(clave)) {
-                map.set(clave, { clave, titulo, ordenGrupo, remitos: [] });
-            }
-            map.get(clave).remitos.push(r);
-        }
-
-        return Array.from(map.values())
-            .map((g) => {
-                const totalBultos = g.remitos.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
-                const totalKg = Math.round(g.remitos.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 100) / 100;
-                const totalImporte = g.remitos.reduce((acc, r) => acc + (Number(r.total) || 0), 0);
-                const sinChofer = g.remitos.filter((r) => !r.repartidor_asignado_id).length;
-                return { ...g, totalBultos, totalKg, totalImporte, sinChofer };
-            })
-            .sort((a, b) => a.ordenGrupo - b.ordenGrupo || a.titulo.localeCompare(b.titulo));
-    }, [pedidosFiltrados, agruparPor, hoy, manana]);
-
-    // Mantener siempre seleccionado un grupo válido (por defecto el primero, nunca todas las zonas apiladas)
-    useEffect(() => {
-        if (grupos.length === 0) {
-            if (grupoActivo !== '') setGrupoActivo('');
-            return;
-        }
-        if (grupoActivo === '__todos__') return;
-        const existe = grupos.some((g) => g.clave === grupoActivo);
-        if (!existe) {
-            setGrupoActivo(grupos[0].clave);
-        }
-    }, [grupos, grupoActivo]);
-
-    const gruposVisibles = useMemo(() => {
-        if (grupos.length === 0) return [];
-        if (grupoActivo === '__todos__') return grupos;
-        const found = grupos.find((g) => g.clave === grupoActivo);
-        return found ? [found] : [grupos[0]];
-    }, [grupos, grupoActivo]);
-
-    const selectedSet = useMemo(() => new Set(seleccionados), [seleccionados]);
-    const pedidosSeleccionados = useMemo(
-        () => remitos.filter((r) => selectedSet.has(r.id)),
-        [remitos, selectedSet]
+    // Tramos/Mapas en orden exacto (máx. 10 paradas por link de Google Maps)
+    const mapasViaje = useMemo(
+        () => buildGoogleMapsTramosEnOrden(paradas, DEPOSITO_MIXPOINT, 10),
+        [paradas]
     );
 
-    const toggleSelectId = (id) => {
-        setSeleccionados((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    const totalBultosViaje = useMemo(
+        () => paradas.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0),
+        [paradas]
+    );
+
+    const totalKmViaje = useMemo(
+        () => Math.round(mapasViaje.reduce((acc, tr) => acc + (Number(tr.distanciaKm) || 0), 0) * 10) / 10,
+        [mapasViaje]
+    );
+
+    const tituloViaje = useMemo(() => {
+        if (driverViaje) {
+            const nombre = usuariosEquipo.find((u) => String(u.id) === String(driverViaje))?.nombre;
+            if (nombre) return `Viaje de ${nombre}`;
+        }
+        if (zonaActiva && zonaActiva !== '__todos__') {
+            return `Viaje ${zonaActiva === 'Interior / Otros' ? 'Otros' : zonaActiva}`;
+        }
+        return 'Viaje armado';
+    }, [driverViaje, usuariosEquipo, zonaActiva]);
+
+    const aplicarOrdenSiAuto = (ids, usarAuto = autoDistancia) => {
+        if (!usarAuto || ids.length <= 1) return ids;
+        const objs = ids.map((id) => remitosMap.get(Number(id))).filter(Boolean);
+        const { ordenados } = ordenarParadasMixtasDesdeDeposito(objs, DEPOSITO_MIXPOINT);
+        return ordenados.map((p) => Number(p.id));
     };
 
-    const toggleSelectGrupo = (remitosGrupo) => {
-        const idsGrupo = remitosGrupo.map((r) => r.id);
-        const todosMarcados = idsGrupo.every((id) => selectedSet.has(id));
-        if (todosMarcados) {
-            setSeleccionados((prev) => prev.filter((id) => !idsGrupo.includes(id)));
+    const toggleParada = (id) => {
+        const numId = Number(id);
+        setParadaIds((prev) => {
+            const next = prev.includes(numId) ? prev.filter((x) => x !== numId) : [...prev, numId];
+            return aplicarOrdenSiAuto(next, autoDistancia);
+        });
+    };
+
+    const sumarTodaLaZona = () => {
+        const ids = pedidosVisibles.map((r) => Number(r.id));
+        if (ids.length === 0) return;
+        setParadaIds((prev) => {
+            const merged = Array.from(new Set([...prev, ...ids]));
+            return aplicarOrdenSiAuto(merged, autoDistancia);
+        });
+        mostrarAviso(
+            autoDistancia
+                ? '✅ Pedidos sumados y ordenados por distancia más corta.'
+                : '✅ Se sumaron los pedidos visibles al viaje.'
+        );
+    };
+
+    const cargarViajeDeChofer = (choferId) => {
+        if (!choferId) return;
+        const delChofer = remitos
+            .filter((r) => String(r.repartidor_asignado_id) === String(choferId))
+            .sort((a, b) => {
+                const oa = Number(a.orden_entrega) > 0 ? Number(a.orden_entrega) : 999999;
+                const ob = Number(b.orden_entrega) > 0 ? Number(b.orden_entrega) : 999999;
+                if (oa !== ob) return oa - ob;
+                return Number(a.id) - Number(b.id);
+            });
+        const tieneOrdenGuardado = delChofer.some((r) => Number(r.orden_entrega) > 0);
+        const ids = delChofer.map((r) => Number(r.id));
+        if (tieneOrdenGuardado) {
+            setAutoDistancia(false);
+            setParadaIds(ids);
         } else {
-            setSeleccionados((prev) => Array.from(new Set([...prev, ...idsGrupo])));
+            setAutoDistancia(true);
+            setParadaIds(aplicarOrdenSiAuto(ids, true));
+        }
+        setDriverViaje(String(choferId));
+    };
+
+    const ordenarMasCorto = () => {
+        if (paradas.length <= 1) return;
+        const { ordenados, distanciaKm: km, sinCoordsCount } = ordenarParadasMixtasDesdeDeposito(paradas, DEPOSITO_MIXPOINT);
+        setAutoDistancia(true);
+        setParadaIds(ordenados.map((p) => Number(p.id)));
+        mostrarAviso(
+            sinCoordsCount > 0
+                ? `⚡ Ordenado por distancia (~${km} km). ${sinCoordsCount} sin pin GPS quedaron al final.`
+                : `⚡ Ordenado por distancia más corta (~${km} km estimados).`
+        );
+    };
+
+    const moverParada = (idx, delta) => {
+        const dest = idx + delta;
+        if (dest < 0 || dest >= paradas.length) return;
+        setAutoDistancia(false);
+        setParadaIds((prev) => {
+            const copy = [...prev];
+            const [item] = copy.splice(idx, 1);
+            copy.splice(dest, 0, item);
+            return copy;
+        });
+    };
+
+    const guardarViaje = async () => {
+        if (paradas.length === 0 || guardandoViaje) return;
+        setGuardandoViaje(true);
+        try {
+            const payload = {
+                orden: paradas.map((p, idx) => ({ id: Number(p.id), orden_entrega: idx + 1 }))
+            };
+            if (driverViaje) payload.repartidor_asignado_id = Number(driverViaje);
+            if (fechaViaje) payload.fecha_entrega_programada = fechaViaje;
+
+            await client.post('/remitos/ordenar-tramo', payload);
+            mostrarAviso(`✅ Viaje guardado (${paradas.length} paradas). Ya aparece ordenado en Mi Ruta.`);
+            if (onUpdated) onUpdated(null);
+        } catch (err) {
+            mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudo guardar el viaje.'}`);
+        } finally {
+            setGuardandoViaje(false);
         }
     };
 
-    const handleQuickUpdate = async (remito, patch) => {
-        setGuardandoId(remito.id);
+    const actualizarPedido = async (remito, patch) => {
+        setGuardandoFilaId(remito.id);
         try {
             const { data } = await client.put(`/remitos/${remito.id}/programacion`, patch);
             if (onUpdated) onUpdated(data);
         } catch (err) {
-            setAviso(err.response?.data?.error || 'No se pudo actualizar la programación.');
-            setTimeout(() => setAviso(''), 4000);
+            mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudo guardar el cambio.'}`);
         } finally {
-            setGuardandoId(null);
+            setGuardandoFilaId(null);
         }
     };
 
-    const handleAplicarLote = async (e) => {
-        e.preventDefault();
-        if (seleccionados.length === 0 || aplicandoLote) return;
-
-        const payload = { remito_ids: seleccionados };
-        if (loteFecha) payload.fecha_entrega_programada = loteFecha;
-        if (loteFranja) payload.franja_horaria = loteFranja;
-        if (loteZona) payload.zona_entrega = loteZona;
-        if (loteRepartidor !== '') {
-            payload.repartidor_asignado_id = loteRepartidor === '__none__' ? null : Number(loteRepartidor);
-        }
-
-        if (Object.keys(payload).length <= 1) {
-            setAviso('Elegí al menos un campo (Chofer, Día, Franja o Zona) para aplicar.');
-            setTimeout(() => setAviso(''), 4000);
-            return;
-        }
-
-        setAplicandoLote(true);
+    const marcarEntregadoFila = async (remito) => {
+        if (!onMarcarEntregado || guardandoFilaId === remito.id) return;
+        const ok = window.confirm(
+            `¿Marcar ${remito.numero} (${remito.cliente_nombre}) como ENTREGADO? Va a salir de Logística.`
+        );
+        if (!ok) return;
+        setGuardandoFilaId(remito.id);
         try {
-            const { data } = await client.post('/remitos/programar-lote', payload);
-            setAviso(`✅ Actualizados ${data.actualizados} pedido(s).`);
-            setTimeout(() => setAviso(''), 4000);
-            setSeleccionados([]);
-            if (onUpdated) onUpdated(null);
-        } catch (err) {
-            setAviso(err.response?.data?.error || 'Error aplicando programación en lote.');
-            setTimeout(() => setAviso(''), 4500);
+            const exito = await onMarcarEntregado(remito);
+            if (exito) {
+                setParadaIds((prev) => prev.filter((id) => Number(id) !== Number(remito.id)));
+                mostrarAviso(`✅ ${remito.numero} marcado como entregado.`);
+            }
         } finally {
-            setAplicandoLote(false);
+            setGuardandoFilaId(null);
         }
     };
-
-    const hayFiltros = Boolean(busqueda.trim() || filtroDia !== 'todos' || soloSinChofer);
 
     return (
-        <div className="stack gap-md">
-            {/* BARRA COMPACTA DE AGRUPAMIENTO Y FILTROS */}
-            <div className="card card-pad" style={{ padding: '12px 14px', background: 'var(--color-surface)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                        <span className="text-xs muted" style={{ fontWeight: 800, textTransform: 'uppercase' }}>Ver por:</span>
-                        {[
-                            { id: 'zona', label: '📍 Zona' },
-                            { id: 'repartidor', label: '🚚 Chofer' },
-                            { id: 'dia', label: '📅 Día' }
-                        ].map((opt) => (
-                            <button
-                                key={opt.id}
-                                type="button"
-                                className={`btn btn-sm ${agruparPor === opt.id ? 'btn-primary' : 'btn-secondary'}`}
-                                onClick={() => {
-                                    setAgruparPor(opt.id);
-                                    setGrupoActivo('');
-                                }}
-                                style={{ fontWeight: 700 }}
-                            >
-                                {opt.label}
-                            </button>
-                        ))}
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', flex: 1, justifyContent: 'flex-end' }}>
-                        <input
-                            type="text"
-                            placeholder="🔍 Buscar cliente, remito o dirección…"
-                            value={busqueda}
-                            onChange={(e) => setBusqueda(e.target.value)}
-                            style={{ padding: '5px 10px', fontSize: 12.5, minWidth: 200, maxWidth: 260, flex: 1 }}
-                        />
-                        {[
-                            { id: 'todos', label: 'Todos' },
-                            { id: 'hoy', label: 'Hoy' },
-                            { id: 'manana', label: 'Mañana' },
-                            { id: 'sin_fecha', label: 'Sin día' }
-                        ].map((d) => (
-                            <button
-                                key={d.id}
-                                type="button"
-                                className={`btn btn-sm ${filtroDia === d.id ? 'btn-primary' : 'btn-secondary'}`}
-                                onClick={() => setFiltroDia(d.id)}
-                                style={{ padding: '4px 9px', fontSize: 12, fontWeight: 700 }}
-                            >
-                                {d.label}
-                            </button>
-                        ))}
-                        <button
-                            type="button"
-                            className={`btn btn-sm ${soloSinChofer ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={() => setSoloSinChofer((prev) => !prev)}
-                            style={{ padding: '4px 9px', fontSize: 12, fontWeight: 700 }}
-                        >
-                            🟡 Sin chofer
-                        </button>
-                        {hayFiltros && (
-                            <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                onClick={() => { setBusqueda(''); setFiltroDia('todos'); setSoloSinChofer(false); }}
-                                style={{ color: 'var(--color-danger)', fontWeight: 700, padding: '4px 8px', fontSize: 12 }}
-                            >
-                                ✕ Limpiar
-                            </button>
-                        )}
-                    </div>
-                </div>
-            </div>
-
+        <div className="stack gap-sm">
             {aviso && (
-                <div className="alert-banner" style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1E3A8A', fontWeight: 700 }}>
+                <div className="alert-banner" style={{ background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#065F46', fontWeight: 700 }}>
                     {aviso}
                 </div>
             )}
 
-            {/* TARJETAS DE ZONA / CHOFER / DÍA LADO A LADO */}
-            {grupos.length > 0 && (
-                <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
-                    gap: 8
-                }}>
-                    {grupos.map((g) => {
-                        const activa = grupoActivo === g.clave;
-                        return (
-                            <button
-                                key={g.clave}
-                                type="button"
-                                onClick={() => setGrupoActivo(g.clave)}
-                                style={{
-                                    textAlign: 'left',
-                                    padding: '11px 12px',
-                                    borderRadius: 10,
-                                    cursor: 'pointer',
-                                    border: activa ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                                    background: activa ? 'var(--color-primary-tint)' : 'var(--color-surface)',
-                                    boxShadow: activa ? '0 3px 10px rgba(0,0,0,0.08)' : 'none',
-                                    transition: 'all 0.12s ease',
-                                    color: 'var(--color-text)'
-                                }}
-                            >
-                                <div style={{ fontWeight: 800, fontSize: 13.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                    {g.titulo}
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, marginTop: 4 }}>
-                                    <span className="mono" style={{ fontSize: 22, fontWeight: 900, lineHeight: 1 }}>
-                                        {g.remitos.length}
-                                    </span>
-                                    <span className="text-xs muted">
-                                        ped. · {g.totalBultos} bultos
-                                    </span>
-                                </div>
-                                <div className="text-xs" style={{ marginTop: 4, fontWeight: 700, color: g.sinChofer > 0 ? '#B45309' : '#047857' }}>
-                                    {g.sinChofer > 0 ? `🟡 ${g.sinChofer} sin chofer` : '✅ Todo asignado'}
-                                </div>
-                            </button>
-                        );
-                    })}
-
-                    <button
-                        type="button"
-                        onClick={() => setGrupoActivo('__todos__')}
-                        style={{
-                            textAlign: 'left',
-                            padding: '11px 12px',
-                            borderRadius: 10,
-                            cursor: 'pointer',
-                            border: grupoActivo === '__todos__' ? '2px solid var(--color-primary)' : '1px dashed var(--color-border-strong)',
-                            background: grupoActivo === '__todos__' ? 'var(--color-primary-tint)' : 'var(--color-surface-sunken)',
-                            color: 'var(--color-text)'
-                        }}
-                    >
-                        <div style={{ fontWeight: 800, fontSize: 13.5 }}>📋 Ver todos</div>
-                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, marginTop: 4 }}>
-                            <span className="mono" style={{ fontSize: 22, fontWeight: 900, lineHeight: 1 }}>
-                                {pedidosFiltrados.length}
-                            </span>
-                            <span className="text-xs muted">en {grupos.length} grupos</span>
-                        </div>
-                        <div className="text-xs muted" style={{ marginTop: 4, fontWeight: 600 }}>
-                            Vista acordeón
-                        </div>
-                    </button>
-                </div>
-            )}
-
-            {/* BARRA FLOTANTE CUANDO HAY SELECCIÓN */}
-            {seleccionados.length > 0 && (
-                <form
-                    onSubmit={handleAplicarLote}
-                    style={{
-                        padding: '12px 14px',
-                        borderRadius: 12,
-                        background: '#FFFBEB',
-                        border: '2px solid #F59E0B',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 10
-                    }}
-                >
-                    <div className="spread" style={{ flexWrap: 'wrap', gap: 8 }}>
-                        <span style={{ fontSize: 13.5, fontWeight: 800, color: '#92400E' }}>
-                            ⚡ {seleccionados.length} pedido(s) seleccionado(s)
-                        </span>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                            {onArmarTramos && (
-                                <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    onClick={() => onArmarTramos(pedidosSeleccionados, `Selección (${seleccionados.length})`)}
-                                    style={{ background: '#1A73E8', color: '#FFFFFF', border: 'none', fontWeight: 700 }}
-                                >
-                                    🗺️ Armar Tramo ({seleccionados.length})
-                                </button>
-                            )}
-                            {onEnviarConductor && (
-                                <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    onClick={() => onEnviarConductor(pedidosSeleccionados, `Selección (${seleccionados.length})`)}
-                                    style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', fontWeight: 700 }}
-                                >
-                                    📲 Enviar al Conductor ({seleccionados.length})
-                                </button>
-                            )}
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSeleccionados([])}>
-                                Limpiar
-                            </button>
-                        </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 6, alignItems: 'end' }}>
-                        <select value={loteRepartidor} onChange={(e) => setLoteRepartidor(e.target.value)} style={{ padding: '5px 7px', fontSize: 12 }}>
-                            <option value="">Chofer (no cambiar)</option>
-                            <option value="__none__">Sin asignar</option>
-                            {usuariosEquipo.map((u) => (
-                                <option key={u.id} value={u.id}>{u.nombre}</option>
-                            ))}
-                        </select>
-                        <input type="date" value={loteFecha} onChange={(e) => setLoteFecha(e.target.value)} style={{ padding: '5px 7px', fontSize: 12 }} />
-                        <select value={loteFranja} onChange={(e) => setLoteFranja(e.target.value)} style={{ padding: '5px 7px', fontSize: 12 }}>
-                            <option value="">Franja (no cambiar)</option>
-                            {FRANJAS_HORARIAS.map((f) => (
-                                <option key={f.value} value={f.value}>{f.label}</option>
-                            ))}
-                        </select>
-                        <select value={loteZona} onChange={(e) => setLoteZona(e.target.value)} style={{ padding: '5px 7px', fontSize: 12 }}>
-                            <option value="">Zona (no cambiar)</option>
-                            {ZONAS_MACRO.map((z) => (
-                                <option key={z} value={z}>{z}</option>
-                            ))}
-                        </select>
-                        <button type="submit" className="btn btn-primary btn-sm" disabled={aplicandoLote} style={{ fontWeight: 800, justifyContent: 'center' }}>
-                            {aplicandoLote ? 'Guardando…' : '✅ Aplicar lote'}
-                        </button>
-                    </div>
-                </form>
-            )}
-
-            {/* CONTENIDO DE LA ZONA / GRUPO SELECCIONADO */}
-            {gruposVisibles.length === 0 ? (
-                <div className="card card-pad" style={{ textAlign: 'center', padding: 36 }}>
-                    <div style={{ fontSize: 34, marginBottom: 6 }}>🗂️</div>
-                    <p style={{ fontWeight: 700, marginBottom: 4 }}>No hay pedidos con esos filtros</p>
-                    <p className="muted text-sm">Probá limpiando la búsqueda o cambiando el filtro de día.</p>
-                </div>
-            ) : (
+            <div className="logistica-workspace">
+                {/* COLUMNA IZQUIERDA — 1. ELEGÍ LOS PEDIDOS */}
                 <div className="stack gap-sm">
-                    {gruposVisibles.map((g, gIdx) => {
-                        const todosMarcados = g.remitos.every((r) => selectedSet.has(r.id));
-                        const esVistaTodos = grupoActivo === '__todos__';
-                        const expandido = !esVistaTodos || (acordeonAbierto[g.clave] ?? gIdx === 0);
+                    <div className="card card-pad stack gap-sm" style={{ padding: '12px 14px' }}>
+                        <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--color-primary-dark)' }}>
+                            1. Elegí los pedidos (por dirección)
+                        </div>
 
-                        return (
-                            <div key={g.clave} className="card" style={{ borderRadius: 12, overflow: 'hidden', border: '1px solid var(--color-border)' }}>
-                                {/* CABECERA ENFOCADA DEL GRUPO */}
-                                <div style={{
-                                    padding: '12px 16px',
-                                    background: 'var(--color-surface-sunken)',
-                                    borderBottom: expandido ? '1px solid var(--color-border)' : 'none',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    flexWrap: 'wrap',
-                                    gap: 10
-                                }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                                        <input
-                                            type="checkbox"
-                                            checked={todosMarcados}
-                                            onChange={() => toggleSelectGrupo(g.remitos)}
-                                            title="Seleccionar todos los pedidos de este grupo"
-                                            style={{ width: 17, height: 17, cursor: 'pointer' }}
-                                        />
-                                        <div
-                                            onClick={() => esVistaTodos && setAcordeonAbierto((prev) => ({ ...prev, [g.clave]: !expandido }))}
-                                            style={{ cursor: esVistaTodos ? 'pointer' : 'default' }}
-                                        >
-                                            <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-primary-dark)' }}>
-                                                {esVistaTodos ? `${expandido ? '▾' : '▸'} ` : ''}{g.titulo}
-                                            </div>
-                                            <div className="text-xs muted">
-                                                <strong>{g.remitos.length}</strong> pedido(s) · <strong>{g.totalBultos}</strong> bulto(s) · <strong>{g.totalKg} kg</strong> · <strong className="mono">{fmtMoney(g.totalImporte)}</strong>
-                                            </div>
-                                        </div>
-                                    </div>
+                        {/* UNA FILA DE BOTONES DE ZONA */}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {zonasInfo.map((z) => {
+                                const activa = zonaActiva === z.key;
+                                return (
+                                    <button
+                                        key={z.key}
+                                        type="button"
+                                        className={`btn btn-sm ${activa ? 'btn-primary' : 'btn-secondary'}`}
+                                        onClick={() => setZonaActiva(z.key)}
+                                        style={{ fontWeight: 800, padding: '6px 12px' }}
+                                    >
+                                        {z.label} ({z.count})
+                                    </button>
+                                );
+                            })}
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${zonaActiva === '__todos__' ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setZonaActiva('__todos__')}
+                                style={{ fontWeight: 700, padding: '6px 12px' }}
+                            >
+                                Todos ({remitos.length})
+                            </button>
+                        </div>
 
-                                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                                        {onArmarTramos && (
-                                            <button
-                                                type="button"
-                                                className="btn btn-sm"
-                                                onClick={() => onArmarTramos(g.remitos, g.titulo.replace(/^[^\w]+/, '').trim() || g.titulo)}
-                                                style={{ background: '#1A73E8', color: '#FFFFFF', border: 'none', fontWeight: 700 }}
-                                            >
-                                                🗺️ Armar Tramos de Mapa
-                                            </button>
-                                        )}
-                                        {onEnviarConductor && (
-                                            <button
-                                                type="button"
-                                                className="btn btn-sm"
-                                                onClick={() => onEnviarConductor(g.remitos, g.titulo.replace(/^[^\w]+/, '').trim() || g.titulo)}
-                                                style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', fontWeight: 700 }}
-                                            >
-                                                📲 Enviar al Conductor
-                                            </button>
-                                        )}
-                                        {onVerMaterialesGrupo && (
-                                            <button
-                                                type="button"
-                                                className="btn btn-secondary btn-sm"
-                                                onClick={() => onVerMaterialesGrupo(g.remitos, g.titulo)}
-                                                style={{ fontWeight: 700 }}
-                                            >
-                                                📦 Materiales
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
+                        {/* BUSCADOR + 1 FILTRO + SUMAR ZONA */}
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <input
+                                type="text"
+                                value={busqueda}
+                                onChange={(e) => setBusqueda(e.target.value)}
+                                placeholder="🔍 Buscar por calle, barrio o cliente…"
+                                style={{ flex: 1, minWidth: 200, padding: '7px 10px', fontSize: 13.5 }}
+                            />
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${soloSinChofer ? 'btn-primary' : 'btn-secondary'}`}
+                                onClick={() => setSoloSinChofer((prev) => !prev)}
+                                style={{ fontWeight: 700 }}
+                            >
+                                🟡 Sin chofer
+                            </button>
+                            {pedidosVisibles.length > 0 && (
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={sumarTodaLaZona}
+                                    style={{ fontWeight: 700 }}
+                                >
+                                    + Sumar estos {pedidosVisibles.length}
+                                </button>
+                            )}
+                        </div>
+                    </div>
 
-                                {/* FILAS LIMPIAS (2 LÍNEAS + 3 CONTROLES RÁPIDOS) */}
-                                {expandido && (
-                                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                        {g.remitos.map((r, idx) => {
-                                            const isChecked = selectedSet.has(r.id);
-                                            const isProgramando = programandoId === r.id;
-                                            const dirMostrar = r.direccion_entrega || r.cliente_direccion || 'Sin dirección';
-                                            const locExtraida = extraerLocalidadDeDireccion(dirMostrar, r.cliente_localidad);
-                                            const fechaVal = r.fecha_entrega_programada ? String(r.fecha_entrega_programada).slice(0, 10) : '';
-                                            const horarioVal = horariosDraft[r.id] !== undefined ? horariosDraft[r.id] : (r.horario_entrega || '');
-                                            const est = ESTADO_BADGE[r.estado] || { label: r.estado, bg: '#F1F5F9', color: '#334155' };
-                                            const pagado = Boolean(r.pago_validado) || r.estado_pago === 'pagado';
+                    {/* LISTA LIMPIA DE PEDIDOS (DIRECCIÓN PRIMERO, NUNCA RECORTADA) */}
+                    {pedidosVisibles.length === 0 ? (
+                        <div className="card card-pad muted" style={{ textAlign: 'center', padding: 30 }}>
+                            No hay pedidos con esa búsqueda. Probá tocando <strong>Todos</strong> o limpiando el texto.
+                        </div>
+                    ) : (
+                        <div className="stack gap-xs">
+                            {pedidosVisibles.map((r) => {
+                                const pos = posicionEnViaje.get(Number(r.id));
+                                const enViaje = Boolean(pos);
+                                const dirCompleta = getDireccionCompleta(r);
+                                const geoOk = hasCoords(r);
+                                const fechaVal = r.fecha_entrega_programada ? String(r.fecha_entrega_programada).slice(0, 10) : '';
+                                const fechaRemito = r.fecha ? String(r.fecha).slice(0, 10) : '';
+                                const estadoChip = ESTADOS_CHIP[String(r.estado || '').trim().toLowerCase()] || null;
+                                const horarioVal = horariosDraft[r.id] !== undefined ? horariosDraft[r.id] : (r.horario_entrega || '');
+                                const editando = editandoId === r.id;
 
-                                            return (
-                                                <div
-                                                    key={r.id}
-                                                    style={{
-                                                        padding: '10px 14px',
-                                                        borderTop: idx > 0 ? '1px solid var(--color-border)' : 'none',
-                                                        background: isChecked ? 'var(--color-primary-tint)' : 'var(--color-surface)'
-                                                    }}
-                                                >
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                                                        {/* INFO PRINCIPAL EN 2 LÍNEAS */}
-                                                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: 1, minWidth: 260 }}>
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={isChecked}
-                                                                onChange={() => toggleSelectId(r.id)}
-                                                                style={{ width: 16, height: 16, cursor: 'pointer', marginTop: 3 }}
-                                                            />
-                                                            <div style={{ minWidth: 0, flex: 1 }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => onVerRemito && onVerRemito(r)}
-                                                                        style={{
-                                                                            background: 'none',
-                                                                            border: 'none',
-                                                                            padding: 0,
-                                                                            cursor: onVerRemito ? 'pointer' : 'default',
-                                                                            color: 'var(--color-primary-dark)',
-                                                                            fontWeight: 900,
-                                                                            fontSize: 13
-                                                                        }}
-                                                                        className="mono"
-                                                                        title="Ver detalle del remito"
-                                                                    >
-                                                                        {r.numero}
-                                                                    </button>
-                                                                    <strong style={{ fontSize: 14 }}>{r.cliente_nombre}</strong>
-                                                                    <span style={{ fontSize: 10.5, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: est.bg, color: est.color }}>
-                                                                        {est.label}
-                                                                    </span>
-                                                                    <span style={{
-                                                                        fontSize: 10.5,
-                                                                        fontWeight: 700,
-                                                                        padding: '1px 6px',
-                                                                        borderRadius: 999,
-                                                                        background: pagado ? '#ECFDF5' : '#FFFBEB',
-                                                                        color: pagado ? '#047857' : '#B45309'
-                                                                    }}>
-                                                                        {pagado ? '✅ Pagado' : '⏳ Pend. pago'}
-                                                                    </span>
-                                                                    <span className="text-xs muted">
-                                                                        📦 {Math.max(1, Number(r.bultos) || 1)} · {Number(r.peso_kg || 0)} kg · <strong className="mono">{fmtMoney(r.total)}</strong>
-                                                                    </span>
-                                                                </div>
-
-                                                                <div className="text-xs muted" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 3 }}>
-                                                                    <span>📍 {dirMostrar}{locExtraida ? ` · ${locExtraida}` : ''}</span>
-                                                                    <span style={{ fontWeight: 600, color: fechaVal ? '#1D4ED8' : 'var(--color-text-muted)' }}>
-                                                                        📅 {fechaVal ? formatearFecha(fechaVal) : 'Sin día'}
-                                                                    </span>
-                                                                    {(r.horario_entrega || r.franja_horaria) && (
-                                                                        <span style={{ fontWeight: 600, color: '#92400E' }}>
-                                                                            ⏰ {r.horario_entrega || getFranjaInfo(r.franja_horaria).corto}
-                                                                        </span>
-                                                                    )}
-                                                                    {r.ruta_nombre && (
-                                                                        <span style={{ fontWeight: 700, color: '#1D4ED8' }}>
-                                                                            🧭 {r.ruta_nombre}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        </div>
-
-                                                        {/* 3 ACCIONES LIMPIAS */}
-                                                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', flexShrink: 0 }}>
-                                                            <select
-                                                                value={r.repartidor_asignado_id ?? ''}
-                                                                disabled={guardandoId === r.id}
-                                                                onChange={(e) => handleQuickUpdate(r, {
-                                                                    repartidor_asignado_id: e.target.value === '' ? null : Number(e.target.value)
-                                                                })}
-                                                                title="Asignar chofer en 1 clic"
-                                                                style={{ padding: '5px 8px', fontSize: 12, fontWeight: 600, maxWidth: 155 }}
-                                                            >
-                                                                <option value="">🟡 Sin chofer</option>
-                                                                {usuariosEquipo.map((u) => (
-                                                                    <option key={u.id} value={u.id}>🚚 {u.nombre}</option>
-                                                                ))}
-                                                            </select>
-
-                                                            <button
-                                                                type="button"
-                                                                className={`btn btn-sm ${isProgramando ? 'btn-primary' : 'btn-secondary'}`}
-                                                                onClick={() => setProgramandoId(isProgramando ? null : r.id)}
-                                                                style={{ fontWeight: 600, padding: '5px 9px', fontSize: 12 }}
-                                                                title="Configurar día, franja, horario o zona"
-                                                            >
-                                                                📅 {isProgramando ? 'Cerrar' : 'Programar'}
-                                                            </button>
-
-                                                            {onEnviarConductor && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="btn btn-sm"
-                                                                    onClick={() => onEnviarConductor(
-                                                                        [r],
-                                                                        `${r.numero} · ${r.cliente_nombre}`,
-                                                                        r.repartidor_asignado_id ? String(r.repartidor_asignado_id) : ''
-                                                                    )}
-                                                                    style={{
-                                                                        background: '#ECFDF5',
-                                                                        color: '#047857',
-                                                                        border: '1px solid #A7F3D0',
-                                                                        fontWeight: 700,
-                                                                        padding: '5px 9px',
-                                                                        fontSize: 12
-                                                                    }}
-                                                                    title="Enviar detalle completo de este pedido al conductor por WhatsApp"
-                                                                >
-                                                                    📲 Al chofer
-                                                                </button>
-                                                            )}
-                                                        </div>
-                                                    </div>
-
-                                                    {/* MINI-PANEL DESPLEGABLE SOLO AL TOCAR "PROGRAMAR" */}
-                                                    {isProgramando && (
-                                                        <div style={{
-                                                            marginTop: 10,
-                                                            marginLeft: 26,
-                                                            padding: '10px 12px',
-                                                            borderRadius: 8,
-                                                            background: 'var(--color-surface-sunken)',
-                                                            border: '1px solid var(--color-border)',
-                                                            display: 'grid',
-                                                            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                                                            gap: 8
-                                                        }}>
-                                                            <div className="field">
-                                                                <label>Día de entrega</label>
-                                                                <input
-                                                                    type="date"
-                                                                    value={fechaVal}
-                                                                    disabled={guardandoId === r.id}
-                                                                    onChange={(e) => handleQuickUpdate(r, { fecha_entrega_programada: e.target.value || null })}
-                                                                />
-                                                            </div>
-                                                            <div className="field">
-                                                                <label>Franja horaria</label>
-                                                                <select
-                                                                    value={r.franja_horaria || ''}
-                                                                    disabled={guardandoId === r.id}
-                                                                    onChange={(e) => handleQuickUpdate(r, { franja_horaria: e.target.value || null })}
-                                                                >
-                                                                    <option value="">Sin franja</option>
-                                                                    {FRANJAS_HORARIAS.map((f) => (
-                                                                        <option key={f.value} value={f.value}>{f.label}</option>
-                                                                    ))}
-                                                                </select>
-                                                            </div>
-                                                            <div className="field">
-                                                                <label>Hora puntual</label>
-                                                                <input
-                                                                    type="text"
-                                                                    value={horarioVal}
-                                                                    disabled={guardandoId === r.id}
-                                                                    placeholder="Ej: 10:30"
-                                                                    onChange={(e) => setHorariosDraft((prev) => ({ ...prev, [r.id]: e.target.value }))}
-                                                                    onBlur={() => {
-                                                                        if (horariosDraft[r.id] !== undefined && horariosDraft[r.id] !== (r.horario_entrega || '')) {
-                                                                            handleQuickUpdate(r, { horario_entrega: horariosDraft[r.id] || null });
-                                                                        }
-                                                                    }}
-                                                                    onKeyDown={(e) => {
-                                                                        if (e.key === 'Enter') {
-                                                                            e.preventDefault();
-                                                                            e.currentTarget.blur();
-                                                                        }
-                                                                    }}
-                                                                />
-                                                            </div>
-                                                            <div className="field">
-                                                                <label>Zona logística</label>
-                                                                <select
-                                                                    value={r.zona_entrega || ''}
-                                                                    disabled={guardandoId === r.id}
-                                                                    onChange={(e) => handleQuickUpdate(r, { zona_entrega: e.target.value || null })}
-                                                                >
-                                                                    <option value="">Auto ({clasificarMacroZona({ ...r, zona_entrega: '' })})</option>
-                                                                    {ZONAS_MACRO.map((z) => (
-                                                                        <option key={z} value={z}>{z}</option>
-                                                                    ))}
-                                                                </select>
-                                                            </div>
-                                                            {rutasPredeterminadas.length > 0 && (
-                                                                <div className="field">
-                                                                    <label>Ruta fija</label>
-                                                                    <select
-                                                                        value={r.ruta_predeterminada_id ?? ''}
-                                                                        disabled={guardandoId === r.id}
-                                                                        onChange={(e) => handleQuickUpdate(r, {
-                                                                            ruta_predeterminada_id: e.target.value === '' ? null : Number(e.target.value)
-                                                                        })}
-                                                                    >
-                                                                        <option value="">Sin ruta</option>
-                                                                        {rutasPredeterminadas.map((rp) => (
-                                                                            <option key={rp.id} value={rp.id}>{rp.nombre}</option>
-                                                                        ))}
-                                                                    </select>
-                                                                </div>
-                                                            )}
-                                                        </div>
+                                return (
+                                    <div
+                                        key={r.id}
+                                        className="card"
+                                        style={{
+                                            padding: '12px 14px',
+                                            borderRadius: 12,
+                                            border: enViaje ? '2px solid #16A34A' : '1px solid var(--color-border)',
+                                            background: enViaje ? '#F0FDF4' : 'var(--color-surface)'
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                                            {/* DIRECCIÓN PRIMERO Y EN GRANDE */}
+                                            <div style={{ flex: 1, minWidth: 230 }}>
+                                                <div style={{ fontSize: 14.5, fontWeight: 800, color: 'var(--color-text)', lineHeight: 1.35 }}>
+                                                    📍 {dirCompleta}
+                                                    {!geoOk && (
+                                                        <span className="badge badge-warning" style={{ fontSize: 10, marginLeft: 6, verticalAlign: 'middle' }}>
+                                                            ⚠️ Sin pin
+                                                        </span>
                                                     )}
                                                 </div>
-                                            );
-                                        })}
+                                                <div className="text-xs muted" style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginTop: 4 }}>
+                                                    <strong style={{ color: 'var(--color-text)', fontSize: 12.5 }}>{r.cliente_nombre}</strong>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onVerRemito && onVerRemito(r)}
+                                                        className="mono"
+                                                        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--color-primary-dark)', fontWeight: 700, fontSize: 12 }}
+                                                        title="Ver remito completo"
+                                                    >
+                                                        {r.numero}
+                                                    </button>
+                                                    {estadoChip && (
+                                                        <span style={{
+                                                            background: estadoChip.bg,
+                                                            color: estadoChip.color,
+                                                            borderRadius: 999,
+                                                            padding: '1px 7px',
+                                                            fontSize: 10.5,
+                                                            fontWeight: 800
+                                                        }}>
+                                                            {estadoChip.label}
+                                                        </span>
+                                                    )}
+                                                    {fechaRemito && (
+                                                        <span title="Fecha del remito" style={{ fontWeight: 600 }}>
+                                                            🗓️ {formatearFecha(fechaRemito)}
+                                                        </span>
+                                                    )}
+                                                    <span>📦 {Math.max(1, Number(r.bultos) || 1)} bulto(s)</span>
+                                                    <span className="mono">{fmtMoney(r.total)}</span>
+                                                    <span className={`badge ${r.repartidor_asignado_id ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                                        {r.repartidor_asignado_id ? `🚚 ${r.repartidor_nombre || 'Asignado'}` : 'Sin chofer'}
+                                                    </span>
+                                                    {fechaVal && (
+                                                        <span style={{ color: '#1D4ED8', fontWeight: 700 }}>
+                                                            📅 {formatearFecha(fechaVal)}
+                                                        </span>
+                                                    )}
+                                                    {(r.horario_entrega || r.franja_horaria) && (
+                                                        <span style={{ color: '#92400E', fontWeight: 700 }}>
+                                                            ⏰ {r.horario_entrega || getFranjaInfo(r.franja_horaria).corto}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {/* BOTÓN PRINCIPAL + 3 ÍCONOS DISCRETOS */}
+                                            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-sm"
+                                                    onClick={() => toggleParada(r.id)}
+                                                    style={{
+                                                        background: enViaje ? '#16A34A' : 'var(--color-primary)',
+                                                        color: '#FFFFFF',
+                                                        border: 'none',
+                                                        fontWeight: 800,
+                                                        minWidth: 104,
+                                                        justifyContent: 'center'
+                                                    }}
+                                                    title={enViaje ? 'Sacar este pedido del viaje' : 'Sumar este pedido al viaje'}
+                                                >
+                                                    {enViaje ? `✓ En viaje #${pos}` : '+ Sumar →'}
+                                                </button>
+                                                {onMarcarEntregado && (
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-secondary btn-sm"
+                                                        disabled={guardandoFilaId === r.id}
+                                                        onClick={() => marcarEntregadoFila(r)}
+                                                        style={{ padding: '5px 8px', background: '#ECFDF5', borderColor: '#A7F3D0', color: '#047857', fontWeight: 800 }}
+                                                        title="Marcar como Entregado y sacar de logística"
+                                                    >
+                                                        ✅
+                                                    </button>
+                                                )}
+                                                {onEnviarConductor && (
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-secondary btn-sm"
+                                                        onClick={() => onEnviarConductor(
+                                                            [r],
+                                                            `${r.numero} · ${r.cliente_nombre}`,
+                                                            r.repartidor_asignado_id ? String(r.repartidor_asignado_id) : ''
+                                                        )}
+                                                        style={{ padding: '5px 8px', background: '#ECFDF5', borderColor: '#A7F3D0', color: '#047857' }}
+                                                        title="Mandar este pedido solo al chofer por WhatsApp"
+                                                    >
+                                                        📲
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    className={`btn btn-sm ${editando ? 'btn-primary' : 'btn-ghost'}`}
+                                                    onClick={() => setEditandoId(editando ? null : r.id)}
+                                                    style={{ padding: '5px 8px' }}
+                                                    title="Cambiar chofer, día, horario o zona"
+                                                >
+                                                    ⚙️
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* EDICIÓN RÁPIDA OPCIONAL (OCULTA HASTA TOCAR ⚙️) */}
+                                        {editando && (
+                                            <div style={{
+                                                marginTop: 10,
+                                                paddingTop: 10,
+                                                borderTop: '1px solid var(--color-border)',
+                                                display: 'grid',
+                                                gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                                                gap: 8
+                                            }}>
+                                                <div className="field">
+                                                    <label>Chofer</label>
+                                                    <select
+                                                        value={r.repartidor_asignado_id ?? ''}
+                                                        disabled={guardandoFilaId === r.id}
+                                                        onChange={(e) => actualizarPedido(r, { repartidor_asignado_id: e.target.value === '' ? null : Number(e.target.value) })}
+                                                    >
+                                                        <option value="">Sin chofer</option>
+                                                        {usuariosEquipo.map((u) => (
+                                                            <option key={u.id} value={u.id}>{u.nombre}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div className="field">
+                                                    <label>Día</label>
+                                                    <input
+                                                        type="date"
+                                                        value={fechaVal}
+                                                        disabled={guardandoFilaId === r.id}
+                                                        onChange={(e) => actualizarPedido(r, { fecha_entrega_programada: e.target.value || null })}
+                                                    />
+                                                </div>
+                                                <div className="field">
+                                                    <label>Horario</label>
+                                                    <input
+                                                        type="text"
+                                                        value={horarioVal}
+                                                        disabled={guardandoFilaId === r.id}
+                                                        placeholder="Ej: 10:30"
+                                                        onChange={(e) => setHorariosDraft((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                                                        onBlur={() => {
+                                                            if (horariosDraft[r.id] !== undefined && horariosDraft[r.id] !== (r.horario_entrega || '')) {
+                                                                actualizarPedido(r, { horario_entrega: horariosDraft[r.id] || null });
+                                                            }
+                                                        }}
+                                                    />
+                                                </div>
+                                                <div className="field">
+                                                    <label>Franja</label>
+                                                    <select
+                                                        value={r.franja_horaria || ''}
+                                                        disabled={guardandoFilaId === r.id}
+                                                        onChange={(e) => actualizarPedido(r, { franja_horaria: e.target.value || null })}
+                                                    >
+                                                        <option value="">Sin franja</option>
+                                                        {FRANJAS_HORARIAS.map((f) => (
+                                                            <option key={f.value} value={f.value}>{f.corto}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div className="field">
+                                                    <label>Zona</label>
+                                                    <select
+                                                        value={r.zona_entrega || ''}
+                                                        disabled={guardandoFilaId === r.id}
+                                                        onChange={(e) => actualizarPedido(r, { zona_entrega: e.target.value || null })}
+                                                    >
+                                                        <option value="">Auto</option>
+                                                        {ZONAS_MACRO.map((z) => (
+                                                            <option key={z} value={z}>{z}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                {rutasPredeterminadas.length > 0 && (
+                                                    <div className="field">
+                                                        <label>Ruta fija</label>
+                                                        <select
+                                                            value={r.ruta_predeterminada_id ?? ''}
+                                                            disabled={guardandoFilaId === r.id}
+                                                            onChange={(e) => actualizarPedido(r, { ruta_predeterminada_id: e.target.value === '' ? null : Number(e.target.value) })}
+                                                        >
+                                                            <option value="">Ninguna</option>
+                                                            {rutasPredeterminadas.map((rp) => (
+                                                                <option key={rp.id} value={rp.id}>{rp.nombre}</option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
-                                )}
-                            </div>
-                        );
-                    })}
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
-            )}
+
+                {/* COLUMNA DERECHA (FIJA) — 2. EL VIAJE QUE ESTÁS ARMANDO */}
+                <div className="card card-pad stack gap-sm logistica-trip-panel" style={{ border: '2px solid var(--color-primary)' }}>
+                    <div className="spread" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <div>
+                            <div style={{ fontWeight: 900, fontSize: 16, color: 'var(--color-primary-dark)' }}>
+                                2. Tu Viaje ({paradas.length})
+                            </div>
+                            <div className="text-xs muted">
+                                {paradas.length > 0
+                                    ? `${totalBultosViaje} bulto(s)${totalKmViaje > 0 ? ` · ~${totalKmViaje} km` : ''}`
+                                    : 'Listo para sumar paradas'}
+                            </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                            {choferesConPedidos.length > 0 && (
+                                <select
+                                    value=""
+                                    onChange={(e) => cargarViajeDeChofer(e.target.value)}
+                                    style={{ padding: '4px 8px', fontSize: 11.5, maxWidth: 165 }}
+                                    title="Cargar los pedidos que ya tiene un chofer"
+                                >
+                                    <option value="">Cargar de chofer…</option>
+                                    {choferesConPedidos.map((c) => (
+                                        <option key={c.id} value={c.id}>{c.nombre} ({c.count})</option>
+                                    ))}
+                                </select>
+                            )}
+                            {paradas.length > 0 && (
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => { setParadaIds([]); setAutoDistancia(true); }}
+                                    style={{ color: 'var(--color-danger)', fontWeight: 700, padding: '4px 8px' }}
+                                >
+                                    Vaciar
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* QUIÉN MANEJA Y CUÁNDO */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <div className="field">
+                            <label>¿Quién maneja?</label>
+                            <select value={driverViaje} onChange={(e) => setDriverViaje(e.target.value)}>
+                                <option value="">Elegir chofer…</option>
+                                {usuariosEquipo.map((u) => (
+                                    <option key={u.id} value={u.id}>{u.nombre}</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="field">
+                            <div className="spread">
+                                <label>📅 Día</label>
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => setFechaViaje(hoy)}
+                                    style={{ padding: '0 4px', fontSize: 11, fontWeight: 700, color: 'var(--color-primary-dark)' }}
+                                >
+                                    Hoy
+                                </button>
+                            </div>
+                            <input type="date" value={fechaViaje} onChange={(e) => setFechaViaje(e.target.value)} />
+                        </div>
+                    </div>
+
+                    {paradas.length === 0 ? (
+                        <div style={{
+                            padding: '28px 16px',
+                            borderRadius: 10,
+                            border: '1.5px dashed var(--color-border-strong)',
+                            background: 'var(--color-surface-sunken)',
+                            textAlign: 'center',
+                            color: 'var(--color-text-muted)',
+                            fontSize: 13.5,
+                            lineHeight: 1.5
+                        }}>
+                            <div style={{ fontSize: 30, marginBottom: 6 }}>👈</div>
+                            Tocá <strong>+ Sumar →</strong> en los pedidos de la izquierda para armar un viaje.
+                        </div>
+                    ) : (
+                        <>
+                            {paradas.length > 1 && (
+                                <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => {
+                                        if (autoDistancia) {
+                                            setAutoDistancia(false);
+                                            mostrarAviso('Modo manual activado: usá ↑/↓ para cambiar el orden.');
+                                        } else {
+                                            ordenarMasCorto();
+                                        }
+                                    }}
+                                    style={{
+                                        justifyContent: 'center',
+                                        fontWeight: 800,
+                                        background: autoDistancia ? '#ECFDF5' : 'var(--color-surface-sunken)',
+                                        color: autoDistancia ? '#047857' : 'var(--color-text)',
+                                        border: autoDistancia ? '1px solid #86EFAC' : '1px solid var(--color-border-strong)'
+                                    }}
+                                    title="Google Maps no reordena solo: este sistema arma los tramos por distancia más corta antes de abrir Maps"
+                                >
+                                    {autoDistancia ? '📏 Auto por distancia: SÍ (clic para manual)' : '⚡ Ordenar por distancia'}
+                                </button>
+                            )}
+
+                            {/* AVISO SIMPLE SI SUPERA 10 PARADAS */}
+                            {mapasViaje.length > 1 && (
+                                <div style={{
+                                    padding: '8px 10px',
+                                    borderRadius: 8,
+                                    background: '#EFF6FF',
+                                    border: '1px solid #BFDBFE',
+                                    color: '#1E3A8A',
+                                    fontSize: 12
+                                }}>
+                                    Google Maps acepta hasta <strong>10 paradas por link</strong>, por eso se dividió solo en <strong>{mapasViaje.length} mapas</strong>.
+                                </div>
+                            )}
+
+                            {/* LISTA DE PARADAS (SIMPLE SI <= 10, CON MAPA 1 / MAPA 2 SI > 10) */}
+                            <div className="stack gap-xs" style={{ maxHeight: 330, overflowY: 'auto', paddingRight: 2 }}>
+                                {mapasViaje.map((tr) => {
+                                    const esMultiple = mapasViaje.length > 1;
+                                    const pal = MAPA_COLORS[(tr.tramo - 1) % MAPA_COLORS.length];
+                                    return (
+                                        <div
+                                            key={tr.tramo}
+                                            style={esMultiple ? {
+                                                border: `1.5px solid ${pal.border}`,
+                                                borderRadius: 10,
+                                                overflow: 'hidden'
+                                            } : undefined}
+                                        >
+                                            {esMultiple && (
+                                                <div style={{
+                                                    padding: '6px 10px',
+                                                    background: pal.bg,
+                                                    borderBottom: `1px solid ${pal.border}55`,
+                                                    display: 'flex',
+                                                    justifyContent: 'space-between',
+                                                    alignItems: 'center',
+                                                    gap: 6,
+                                                    flexWrap: 'wrap'
+                                                }}>
+                                                    <span style={{ fontSize: 12, fontWeight: 800, color: pal.text }}>
+                                                        🗺️ Mapa {tr.tramo} (paradas {tr.desde} a {tr.hasta}){tr.distanciaKm > 0 ? ` · ~${tr.distanciaKm} km` : ''}
+                                                    </span>
+                                                    <div style={{ display: 'flex', gap: 4 }}>
+                                                        {tr.url && (
+                                                            <a
+                                                                href={tr.url}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="btn btn-sm"
+                                                                style={{ padding: '2px 7px', fontSize: 11, background: '#1A73E8', color: '#FFFFFF', border: 'none', textDecoration: 'none', fontWeight: 700 }}
+                                                            >
+                                                                Abrir
+                                                            </a>
+                                                        )}
+                                                        {onEnviarConductor && (
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-sm"
+                                                                onClick={() => onEnviarConductor(tr.paradas, `${tituloViaje} · Mapa ${tr.tramo}`, driverViaje, [tr])}
+                                                                style={{ padding: '2px 7px', fontSize: 11, background: '#16A34A', color: '#FFFFFF', border: 'none', fontWeight: 700 }}
+                                                            >
+                                                                📲 Mandar
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+
+                                            {tr.paradas.map((p, localIdx) => {
+                                                const globalIdx = (tr.desde - 1) + localIdx;
+                                                const dir = getDireccionCompleta(p);
+                                                return (
+                                                    <div
+                                                        key={p.id}
+                                                        style={{
+                                                            padding: '8px 10px',
+                                                            borderTop: localIdx > 0 ? '1px solid var(--color-border)' : (esMultiple ? 'none' : undefined),
+                                                            border: esMultiple ? undefined : '1px solid var(--color-border)',
+                                                            borderRadius: esMultiple ? 0 : 8,
+                                                            marginBottom: esMultiple ? 0 : 5,
+                                                            background: 'var(--color-surface)',
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'space-between',
+                                                            gap: 8
+                                                        }}
+                                                    >
+                                                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1, minWidth: 0 }}>
+                                                            <span
+                                                                className="mono"
+                                                                style={{
+                                                                    width: 22,
+                                                                    height: 22,
+                                                                    borderRadius: 999,
+                                                                    background: esMultiple ? pal.badge : 'var(--color-primary)',
+                                                                    color: '#FFFFFF',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    justifyContent: 'center',
+                                                                    fontSize: 11,
+                                                                    fontWeight: 800,
+                                                                    flexShrink: 0,
+                                                                    marginTop: 1
+                                                                }}
+                                                            >
+                                                                {globalIdx + 1}
+                                                            </span>
+                                                            <div style={{ minWidth: 0, flex: 1 }}>
+                                                                <div style={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.25 }}>{dir}</div>
+                                                                <div className="text-xs muted">
+                                                                    {p.cliente_nombre} · 📦 {Math.max(1, Number(p.bultos) || 1)}
+                                                                    {p._distKmDesdeAnterior != null ? ` · ~${p._distKmDesdeAnterior} km` : ' · ⚠️ Sin pin'}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-ghost btn-sm"
+                                                                disabled={globalIdx === 0}
+                                                                onClick={() => moverParada(globalIdx, -1)}
+                                                                style={{ padding: '2px 5px', fontSize: 12 }}
+                                                                title="Subir"
+                                                            >
+                                                                ↑
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-ghost btn-sm"
+                                                                disabled={globalIdx === paradas.length - 1}
+                                                                onClick={() => moverParada(globalIdx, 1)}
+                                                                style={{ padding: '2px 5px', fontSize: 12 }}
+                                                                title="Bajar"
+                                                            >
+                                                                ↓
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-ghost btn-sm"
+                                                                onClick={() => toggleParada(p.id)}
+                                                                style={{ padding: '2px 5px', fontSize: 12, color: 'var(--color-danger)' }}
+                                                                title="Quitar"
+                                                            >
+                                                                ✕
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+
+                            {/* 3 BOTONES GRANDES Y OBVIOS */}
+                            <div className="stack gap-xs" style={{ paddingTop: 8, borderTop: '1px solid var(--color-border)' }}>
+                                {mapasViaje.length === 1 && mapasViaje[0]?.url ? (
+                                    <a
+                                        href={mapasViaje[0].url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="btn"
+                                        style={{ background: '#1A73E8', color: '#FFFFFF', border: 'none', justifyContent: 'center', fontWeight: 800, textDecoration: 'none' }}
+                                    >
+                                        🗺️ Abrir en Google Maps
+                                    </a>
+                                ) : mapasViaje.length > 1 ? (
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 6 }}>
+                                        {mapasViaje.map((tr) => tr.url && (
+                                            <a
+                                                key={tr.tramo}
+                                                href={tr.url}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="btn btn-sm"
+                                                style={{ background: '#1A73E8', color: '#FFFFFF', border: 'none', justifyContent: 'center', fontWeight: 800, textDecoration: 'none' }}
+                                            >
+                                                🗺️ Mapa {tr.tramo} ({tr.desde}–{tr.hasta})
+                                            </a>
+                                        ))}
+                                    </div>
+                                ) : null}
+
+                                {onEnviarConductor && (
+                                    <button
+                                        type="button"
+                                        className="btn"
+                                        onClick={() => onEnviarConductor(paradas, tituloViaje, driverViaje, mapasViaje)}
+                                        style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', justifyContent: 'center', fontWeight: 800 }}
+                                    >
+                                        📲 Mandar al Chofer (WhatsApp)
+                                    </button>
+                                )}
+
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={guardarViaje}
+                                    disabled={guardandoViaje}
+                                    style={{ justifyContent: 'center', fontWeight: 800 }}
+                                >
+                                    {guardandoViaje ? 'Guardando…' : '💾 Guardar viaje'}
+                                </button>
+
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, paddingTop: 4 }}>
+                                    {onVerMaterialesGrupo && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            onClick={() => onVerMaterialesGrupo(paradas, tituloViaje)}
+                                            style={{ fontWeight: 700, fontSize: 12 }}
+                                        >
+                                            📦 Qué cargar (kilos)
+                                        </button>
+                                    )}
+                                    {onAbrirHojaA4 && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            onClick={() => onAbrirHojaA4(paradas.map((p) => p.id))}
+                                            style={{ fontWeight: 700, fontSize: 12 }}
+                                        >
+                                            🖨️ Imprimir hoja A4
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        </>
+                    )}
+                </div>
+            </div>
         </div>
     );
 }

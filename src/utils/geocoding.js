@@ -4,10 +4,10 @@
  */
 
 export const DEPOSITO_MIXPOINT = {
-    lat: -34.6584,
-    lng: -58.6672,
-    nombre: 'Depósito Mix Point (Ituzaingó)',
-    direccion: 'Ituzaingó, Buenos Aires, Argentina'
+    lat: -34.642716,
+    lng: -58.701142,
+    nombre: 'Depósito Mix Point (San Isidro 2135, Ituzaingó)',
+    direccion: 'San Isidro 2135, Ituzaingó, Buenos Aires, Argentina'
 };
 
 export const DRIVER_COLOR_PALETTE = [
@@ -419,18 +419,27 @@ export function clasificarMacroZona(remito = {}) {
     const dir = String(remito?.direccion_entrega || remito?.cliente_direccion || remito?.cliente_direccion_base || remito?.direccion || '').trim();
     const loc = extraerLocalidadDeDireccion(dir, remito?.cliente_localidad || remito?.localidad || '');
     const corpus = sinAcentosFront([loc, remito?.cliente_localidad, remito?.localidad, dir].filter(Boolean).join(' '));
-    if (!corpus) return 'Interior / Otros';
+    const nombreCorpus = sinAcentosFront(remito?.cliente_nombre || remito?.nombre || '');
 
-    // Priorizar marca explícita CABA antes que Avellaneda ("Parque Avellaneda Caba")
-    if (/\b(caba|c\.a\.b\.a\.?|capital federal|ciudad autonoma)\b/.test(corpus)) {
-        return 'CABA';
-    }
-
-    for (const [macroZona, tokens] of Object.entries(MACRO_ZONA_TOKENS)) {
-        if (tokens.some((tk) => corpus.includes(tk))) {
-            return macroZona;
+    const matchTexto = (txt) => {
+        if (!txt) return null;
+        if (/\b(caba|c\.a\.b\.a\.?|capital federal|ciudad autonoma)\b/.test(txt)) {
+            return 'CABA';
         }
-    }
+        for (const [macroZona, tokens] of Object.entries(MACRO_ZONA_TOKENS)) {
+            if (tokens.some((tk) => txt.includes(tk))) {
+                return macroZona;
+            }
+        }
+        return null;
+    };
+
+    const porDireccion = matchTexto(corpus);
+    if (porDireccion) return porDireccion;
+
+    // Respaldo: clientes cuyo nombre incluye el barrio/localidad (ej: "GABRIELA DE VILLA BALLESTER")
+    const porNombre = matchTexto(nombreCorpus);
+    if (porNombre) return porNombre;
 
     return 'Interior / Otros';
 }
@@ -573,9 +582,9 @@ export function ordenarParadasMixtasDesdeDeposito(remitos = [], origen = DEPOSIT
     const ordenados = [];
     let curLat = origLat;
     let curLng = origLng;
-    let distanciaKm = 0;
     const restantes = [...conCoords];
 
+    // 1. Construcción inicial por vecino más cercano desde el depósito
     while (restantes.length > 0) {
         let bestIdx = 0;
         let bestDist = Infinity;
@@ -587,17 +596,63 @@ export function ordenarParadasMixtasDesdeDeposito(remitos = [], origen = DEPOSIT
             }
         }
         const [next] = restantes.splice(bestIdx, 1);
-        distanciaKm += bestDist;
-        ordenados.push({
-            ...next,
-            _distKmDesdeAnterior: Math.round(bestDist * 10) / 10
-        });
+        ordenados.push(next);
         curLat = next.lat;
         curLng = next.lng;
     }
 
+    // 2. Mejora 2-opt (camino abierto con salida fija en el depósito) para evitar cruces
+    const n = ordenados.length;
+    if (n >= 3) {
+        let improved = true;
+        let passes = 0;
+        while (improved && passes < 30) {
+            improved = false;
+            passes += 1;
+            for (let i = 0; i < n - 1; i++) {
+                const prevLat = i === 0 ? origLat : ordenados[i - 1].lat;
+                const prevLng = i === 0 ? origLng : ordenados[i - 1].lng;
+                for (let j = i + 1; j < n; j++) {
+                    const hasNext = j < n - 1;
+                    const currDist = haversineKm(prevLat, prevLng, ordenados[i].lat, ordenados[i].lng)
+                        + (hasNext ? haversineKm(ordenados[j].lat, ordenados[j].lng, ordenados[j + 1].lat, ordenados[j + 1].lng) : 0);
+                    const swapDist = haversineKm(prevLat, prevLng, ordenados[j].lat, ordenados[j].lng)
+                        + (hasNext ? haversineKm(ordenados[i].lat, ordenados[i].lng, ordenados[j + 1].lat, ordenados[j + 1].lng) : 0);
+
+                    if (swapDist + 1e-6 < currDist) {
+                        let l = i;
+                        let r = j;
+                        while (l < r) {
+                            const tmp = ordenados[l];
+                            ordenados[l] = ordenados[r];
+                            ordenados[r] = tmp;
+                            l += 1;
+                            r -= 1;
+                        }
+                        improved = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Recalcular distancias exactas por parada y total
+    let distanciaKm = 0;
+    let pLat = origLat;
+    let pLng = origLng;
+    const conDist = ordenados.map((p) => {
+        const d = haversineKm(pLat, pLng, p.lat, p.lng);
+        distanciaKm += d;
+        pLat = p.lat;
+        pLng = p.lng;
+        return {
+            ...p,
+            _distKmDesdeAnterior: Math.round(d * 10) / 10
+        };
+    });
+
     return {
-        ordenados: [...ordenados, ...sinCoords],
+        ordenados: [...conDist, ...sinCoords],
         distanciaKm: Math.round(distanciaKm * 10) / 10,
         sinCoordsCount: sinCoords.length
     };
@@ -627,8 +682,24 @@ export function buildGoogleMapsTramosEnOrden(paradasEnOrden = [], origen = DEPOS
     const origToken = `${origLat},${origLng}`;
 
     const tramos = [];
+    let cursorLat = origLat;
+    let cursorLng = origLng;
     for (let i = 0; i < paradasEnOrden.length; i += chunkSize) {
         const slice = paradasEnOrden.slice(i, i + chunkSize);
+        let tramoDistKm = 0;
+        const paradasConDist = slice.map((p) => {
+            const lat = p?.lat !== null && p?.lat !== undefined && p?.lat !== '' ? Number(p.lat) : NaN;
+            const lng = p?.lng !== null && p?.lng !== undefined && p?.lng !== '' ? Number(p.lng) : NaN;
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                const d = haversineKm(cursorLat, cursorLng, lat, lng);
+                tramoDistKm += d;
+                cursorLat = lat;
+                cursorLng = lng;
+                return { ...p, _distKmDesdeAnterior: Math.round(d * 10) / 10, _sinCoords: false };
+            }
+            return { ...p, _distKmDesdeAnterior: null, _sinCoords: true };
+        });
+
         const tokens = slice.map(getDestinoMapsToken).filter(Boolean);
         const prevParada = i > 0 ? paradasEnOrden[i - 1] : null;
         const prevToken = prevParada ? getDestinoMapsToken(prevParada) : null;
@@ -653,7 +724,7 @@ export function buildGoogleMapsTramosEnOrden(paradasEnOrden = [], origen = DEPOS
         const totalBultos = slice.reduce((acc, p) => acc + Math.max(1, Number(p.bultos) || 1), 0);
         const totalKg = Math.round(slice.reduce((acc, p) => acc + (Number(p.peso_kg) || 0), 0) * 100) / 100;
         const origenLabel = i === 0
-            ? 'Depósito Mix Point (Ituzaingó)'
+            ? 'Depósito Mix Point (San Isidro 2135, Ituzaingó)'
             : `Continúa desde parada #${i} (${prevParada?.cliente_nombre || prevParada?.numero || 'anterior'})`;
 
         tramos.push({
@@ -661,7 +732,8 @@ export function buildGoogleMapsTramosEnOrden(paradasEnOrden = [], origen = DEPOS
             desde: i + 1,
             hasta: i + slice.length,
             cantidad: slice.length,
-            paradas: slice,
+            paradas: paradasConDist,
+            distanciaKm: Math.round(tramoDistKm * 10) / 10,
             totalBultos,
             totalKg,
             origenLabel,

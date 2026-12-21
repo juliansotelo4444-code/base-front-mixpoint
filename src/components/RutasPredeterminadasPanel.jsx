@@ -3,6 +3,7 @@ import client from '../api/client';
 import Modal from './Modal';
 import { getFechaHoyLocal } from '../utils/fechas';
 import {
+    DEPOSITO_MIXPOINT,
     ZONAS_MACRO,
     FRANJAS_HORARIAS,
     DIAS_SEMANA,
@@ -295,8 +296,8 @@ export default function RutasPredeterminadasPanel({
                     const pedidosCoincidentes = remitosActivos.filter((r) => pedidoCoincideConRuta(r, ruta));
                     const modoActual = modoPorRuta[ruta.id] || 'combinada';
                     const origenRuta = {
-                        lat: ruta.origen_lat ?? -34.6584,
-                        lng: ruta.origen_lng ?? -58.6672
+                        lat: ruta.origen_lat ?? DEPOSITO_MIXPOINT.lat,
+                        lng: ruta.origen_lng ?? DEPOSITO_MIXPOINT.lng
                     };
                     const paradasParaMaps = modoActual === 'fijas'
                         ? paradasFijas

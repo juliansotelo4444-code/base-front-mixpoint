@@ -2633,4 +2633,28 @@ html[data-high-visibility="true"] .desktop-topbar .btn-ghost {
     box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16) !important;
 }
 
+/* =========================================================
+   LOGÍSTICA — VISTA SIMPLE DE 2 COLUMNAS (ARMAR VIAJES)
+   ========================================================= */
+.logistica-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(330px, 0.95fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.logistica-trip-panel {
+    position: sticky;
+    top: 14px;
+}
+
+@media (max-width: 960px) {
+    .logistica-workspace {
+        grid-template-columns: 1fr;
+    }
+    .logistica-trip-panel {
+        position: static;
+    }
+}
+
 

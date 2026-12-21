@@ -70,11 +70,20 @@ async function copiarTextoSeguro(texto) {
     }
 }
 
+function getEstadoPagoTexto(r) {
+    const pagado = Boolean(r.pago_validado) || r.estado_pago === 'pagado';
+    if (pagado) return { texto: '✅ PAGADO', corto: 'Pagado', bg: '#ECFDF5', color: '#047857' };
+    if (r.estado_pago === 'cuenta_corriente') return { texto: `📑 A cuenta corriente (${fmtMoney(r.total)})`, corto: 'Cta. Cte.', bg: '#F1F5F9', color: '#334155' };
+    if (r.estado_pago === 'bonificado') return { texto: '🎁 Bonificado', corto: 'Bonificado', bg: '#F0FDFA', color: '#0F766E' };
+    if (r.estado_pago === 'parcial') return { texto: `🌓 Parcial (total ${fmtMoney(r.total)})`, corto: 'Parcial', bg: '#EFF6FF', color: '#1D4ED8' };
+    return { texto: `⏳ PENDIENTE (${fmtMoney(r.total)})`, corto: `Pendiente (${fmtMoney(r.total)})`, bg: '#FFFBEB', color: '#B45309' };
+}
+
 function formatearBloquePedido(r, idx, opts) {
     const lines = [];
     const header = idx !== null
-        ? `*${idx + 1}) ${r.numero || `#${r.id}`} — ${r.cliente_nombre || 'Cliente'}*`
-        : `*Pedido ${r.numero || `#${r.id}`} — ${r.cliente_nombre || 'Cliente'}*`;
+        ? `*${idx + 1}) ${r.cliente_nombre || 'Cliente'} (${r.numero || `#${r.id}`})*`
+        : `*${r.cliente_nombre || 'Cliente'} (${r.numero || `#${r.id}`})*`;
     lines.push(header);
 
     if (opts.incluirContacto) {
@@ -108,24 +117,13 @@ function formatearBloquePedido(r, idx, opts) {
     }
 
     if (opts.incluirPago) {
-        const pagado = Boolean(r.pago_validado) || r.estado_pago === 'pagado';
-        if (pagado) {
-            lines.push('✅ Pago: *PAGADO*');
-        } else if (r.estado_pago === 'cuenta_corriente') {
-            lines.push(`📑 Pago: A cuenta corriente (${fmtMoney(r.total)})`);
-        } else if (r.estado_pago === 'bonificado') {
-            lines.push('🎁 Pago: Bonificado');
-        } else if (r.estado_pago === 'parcial') {
-            lines.push(`🌓 Pago: Parcial (total ${fmtMoney(r.total)})`);
-        } else {
-            lines.push(`⏳ Pago: *PENDIENTE* (${fmtMoney(r.total)})`);
-        }
+        lines.push(`Pago: *${getEstadoPagoTexto(r).texto}*`);
     }
 
     if (opts.incluirProductos) {
         const items = Array.isArray(r.items) ? r.items : [];
         if (items.length > 0) {
-            lines.push('🛒 *Productos:*');
+            lines.push('🛒 *Qué lleva:*');
             for (const it of items) {
                 const cant = Number(it.cantidad) || 0;
                 const u = it.unidad_medida || 'kg';
@@ -133,14 +131,14 @@ function formatearBloquePedido(r, idx, opts) {
                 lines.push(`  • ${cant} ${u} — ${nom}`);
             }
         } else {
-            lines.push('🛒 Productos: (sin detalle cargado)');
+            lines.push('🛒 Qué lleva: (sin detalle cargado)');
         }
     }
 
     if (opts.incluirMaps) {
         const stopUrl = buildGoogleMapsSingleStopUrl(r);
         if (stopUrl) {
-            lines.push(`🗺️ Ubicación: ${stopUrl}`);
+            lines.push(`🗺️ Cómo llegar: ${stopUrl}`);
         }
     }
 
@@ -160,6 +158,9 @@ export default function EnviarConductorModal({
     const [detalles, setDetalles] = useState([]);
     const [driverId, setDriverId] = useState('');
     const [telefono, setTelefono] = useState('');
+    const [modoEnvio, setModoEnvio] = useState('juntos'); // 'juntos' | 'uno_a_uno'
+    const [enviadosIds, setEnviadosIds] = useState(() => new Set());
+    const [mostrarAvanzado, setMostrarAvanzado] = useState(false);
     const [incluirProductos, setIncluirProductos] = useState(true);
     const [incluirMaps, setIncluirMaps] = useState(true);
     const [incluirContacto, setIncluirContacto] = useState(true);
@@ -169,13 +170,15 @@ export default function EnviarConductorModal({
     const [feedback, setFeedback] = useState('');
     const [errorCarga, setErrorCarga] = useState('');
 
-    // Cargar detalles completos (items) en UNA sola llamada batch
     useEffect(() => {
         if (!isOpen) return undefined;
         let cancelado = false;
         setTextoEditado(null);
         setFeedback('');
         setErrorCarga('');
+        setModoEnvio('juntos');
+        setEnviadosIds(new Set());
+        setMostrarAvanzado(false);
 
         const ids = (remitos || []).map((r) => Number(r?.id)).filter((n) => Number.isFinite(n) && n > 0);
         if (ids.length === 0) {
@@ -183,7 +186,6 @@ export default function EnviarConductorModal({
             return undefined;
         }
 
-        // Autoseleccionar conductor
         let initialDriver = defaultDriverId ? String(defaultDriverId) : '';
         if (!initialDriver) {
             const firstWithDriver = (remitos || []).find((r) => r?.repartidor_asignado_id);
@@ -195,8 +197,6 @@ export default function EnviarConductorModal({
 
         async function cargarDetalles() {
             setLoading(true);
-            const fallbackFromProps = () => (remitos || []).map((r) => ({ ...r }));
-
             if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                 const locales = await Promise.all(ids.map((id) => getLocalOrderById(id)));
                 const mapLocal = new Map(locales.filter(Boolean).map((o) => [Number(o.id), o]));
@@ -211,18 +211,13 @@ export default function EnviarConductorModal({
                 const { data } = await client.post('/remitos/hoja-de-ruta', { remito_ids: ids });
                 if (cancelado) return;
                 const mapDet = new Map((data?.remitos || []).map((o) => [Number(o.id), o]));
-                // Preservar EXACTAMENTE el orden recibido en props
-                const ordenados = (remitos || []).map((r) => {
-                    const full = mapDet.get(Number(r.id));
-                    return full ? { ...r, ...full } : { ...r };
-                });
-                setDetalles(ordenados);
+                setDetalles((remitos || []).map((r) => ({ ...r, ...(mapDet.get(Number(r.id)) || {}) })));
             } catch {
                 const locales = await Promise.all(ids.map((id) => getLocalOrderById(id)));
                 const mapLocal = new Map(locales.filter(Boolean).map((o) => [Number(o.id), o]));
                 if (!cancelado) {
-                    setDetalles(fallbackFromProps().map((r) => ({ ...r, ...(mapLocal.get(Number(r.id)) || {}) })));
-                    setErrorCarga('Mostrando datos en caché local (no se pudo refrescar el detalle de productos).');
+                    setDetalles((remitos || []).map((r) => ({ ...r, ...(mapLocal.get(Number(r.id)) || {}) })));
+                    setErrorCarga('Mostrando datos guardados en el dispositivo.');
                 }
             } finally {
                 if (!cancelado) setLoading(false);
@@ -252,6 +247,14 @@ export default function EnviarConductorModal({
         }
     };
 
+    const marcarEnviado = (id) => {
+        setEnviadosIds((prev) => {
+            const next = new Set(prev);
+            next.add(Number(id));
+            return next;
+        });
+    };
+
     const driverNombre = useMemo(() => {
         if (!driverId) return '';
         return usuariosEquipo.find((u) => String(u.id) === String(driverId))?.nombre || '';
@@ -271,29 +274,32 @@ export default function EnviarConductorModal({
         incluirLogistica
     }), [incluirProductos, incluirMaps, incluirContacto, incluirPago, incluirLogistica]);
 
+    const resumenViaje = useMemo(() => {
+        const totalBultos = detalles.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
+        const totalItems = detalles.reduce((acc, r) => acc + (Array.isArray(r.items) ? r.items.length : 0), 0);
+        return { totalBultos, totalItems };
+    }, [detalles]);
+
     const mensajeGenerado = useMemo(() => {
         if (detalles.length === 0) return '';
         const saludo = driverNombre ? `Hola *${driverNombre}*!` : 'Hola!';
         if (detalles.length === 1) {
-            const head = `${saludo} Te paso el detalle del pedido para entregar${titulo ? ` (${titulo})` : ''}:`;
-            return `${head}\n\n${formatearBloquePedido(detalles[0], null, opts)}`;
+            return `${saludo} Te paso el pedido para entregar:\n\n${formatearBloquePedido(detalles[0], null, opts)}`;
         }
 
-        const totalBultos = detalles.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
-        const totalKg = Math.round(detalles.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 100) / 100;
         const headerLines = [
-            `${saludo} Te paso la hoja de reparto${titulo ? ` — *${titulo}*` : ''}`,
-            `Resumen: *${detalles.length} pedido(s)* · *${totalBultos} bulto(s)*${totalKg > 0 ? ` · *${totalKg} kg*` : ''}`
+            `${saludo} Te paso el viaje${titulo ? ` — *${titulo}*` : ''}`,
+            `*${detalles.length} parada(s)* · *${resumenViaje.totalBultos} bulto(s)*`
         ];
 
         if (opts.incluirMaps && tramosCalculados.length > 0) {
             headerLines.push('');
-            headerLines.push('🧭 *Links de ruta (Google Maps):*');
+            headerLines.push('🗺️ *Mapa del recorrido:*');
             for (const tr of tramosCalculados) {
                 if (tr.url) {
                     const label = tramosCalculados.length > 1
-                        ? `Tramo ${tr.tramo} (paradas ${tr.desde}–${tr.hasta})`
-                        : `Ruta completa (${tr.cantidad} paradas)`;
+                        ? `Mapa ${tr.tramo} (paradas ${tr.desde} a ${tr.hasta})`
+                        : `Abrir ruta (${tr.cantidad} paradas)`;
                     headerLines.push(`• ${label}: ${tr.url}`);
                 }
             }
@@ -301,232 +307,327 @@ export default function EnviarConductorModal({
 
         const blocks = detalles.map((r, idx) => formatearBloquePedido(r, idx, opts));
         return `${headerLines.join('\n')}\n\n${blocks.join('\n\n──────────\n\n')}`;
-    }, [detalles, driverNombre, titulo, opts, tramosCalculados]);
+    }, [detalles, driverNombre, titulo, opts, tramosCalculados, resumenViaje.totalBultos]);
 
     const textoFinal = textoEditado !== null ? textoEditado : mensajeGenerado;
     const mensajeEsLargo = textoFinal.length > 3200;
+    const esVariosMapas = tramosCalculados.length > 1;
 
-    const buildMensajeTramo = (tr) => {
+    const buildMensajeMapa = (tr) => {
         const saludo = driverNombre ? `Hola *${driverNombre}*!` : 'Hola!';
         const paradasTramo = Array.isArray(tr.paradas) && tr.paradas.length > 0
             ? tr.paradas.map((p) => detalles.find((d) => Number(d.id) === Number(p.id)) || p)
             : detalles.slice(tr.desde - 1, tr.hasta);
 
         const lines = [
-            `${saludo} *Tramo ${tr.tramo} (paradas ${tr.desde}–${tr.hasta})*${titulo ? ` · ${titulo}` : ''}`,
-            `Sale desde: ${tr.origenLabel || 'Depósito Mix Point'}`
+            `${saludo} *Mapa ${tr.tramo} (paradas ${tr.desde} a ${tr.hasta})*${titulo ? ` · ${titulo}` : ''}`
         ];
         if (opts.incluirMaps && tr.url) {
-            lines.push(`🗺️ Abrir recorrido en Google Maps: ${tr.url}`);
+            lines.push(`🗺️ Abrir en Google Maps: ${tr.url}`);
         }
         const blocks = paradasTramo.map((r, i) => formatearBloquePedido(r, (tr.desde - 1) + i, opts));
         return `${lines.join('\n')}\n\n${blocks.join('\n\n──────────\n\n')}`;
     };
 
-    const handleCopiar = async (txt, msgOk = 'Mensaje copiado al portapapeles.') => {
+    const handleCopiar = async (txt) => {
         const ok = await copiarTextoSeguro(txt);
-        setFeedback(ok ? `✅ ${msgOk}` : '⚠️ No se pudo copiar automáticamente.');
-        setTimeout(() => setFeedback(''), 3500);
+        setFeedback(ok ? '✅ Texto copiado.' : '⚠️ No se pudo copiar.');
+        setTimeout(() => setFeedback(''), 3000);
     };
 
     if (!isOpen) return null;
 
+    const esUnSoloPedido = detalles.length === 1;
+
     return (
         <Modal
-            title={`📲 Enviar al conductor${titulo ? ` · ${titulo}` : ''}`}
+            title={esUnSoloPedido ? `📲 Mandar pedido al chofer` : `📲 Mandar ${detalles.length} pedido(s) al chofer`}
             onClose={onClose}
-            width={720}
+            width={640}
         >
             <div className="stack gap-md">
-                {errorCarga && <div className="alert-banner" style={{ background: '#FFFBEB', color: '#92400E', border: '1px solid #FDE68A' }}>{errorCarga}</div>}
-                {feedback && <div className="alert-banner" style={{ background: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', fontWeight: 700 }}>{feedback}</div>}
+                {errorCarga && (
+                    <div className="alert-banner" style={{ background: '#FFFBEB', color: '#92400E', border: '1px solid #FDE68A' }}>
+                        {errorCarga}
+                    </div>
+                )}
+                {feedback && (
+                    <div className="alert-banner" style={{ background: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', fontWeight: 700 }}>
+                        {feedback}
+                    </div>
+                )}
 
-                {/* CONDUCTOR Y WHATSAPP */}
-                <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+                {/* 1. CHOFER Y TELÉFONO */}
+                <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
                     <div className="field">
-                        <label>Conductor</label>
+                        <label>¿A qué chofer se lo mandás?</label>
                         <select value={driverId} onChange={(e) => handleChangeDriver(e.target.value)}>
-                            <option value="">Elegir conductor (opcional)…</option>
+                            <option value="">Elegir chofer…</option>
                             {usuariosEquipo.map((u) => (
                                 <option key={u.id} value={u.id}>{u.nombre}</option>
                             ))}
                         </select>
                     </div>
                     <div className="field">
-                        <label>📱 WhatsApp del conductor</label>
+                        <label>📱 WhatsApp del chofer</label>
                         <input
                             type="tel"
                             value={telefono}
                             onChange={(e) => handleChangeTelefono(e.target.value)}
                             placeholder="Ej: 11 5555-6666 (se guarda solo)"
                         />
-                        <span className="text-xs muted">
-                            {telefono.trim()
-                                ? 'Se abrirá directo en el chat de este número.'
-                                : 'Si lo dejás vacío, WhatsApp te deja elegir el contacto.'}
-                        </span>
                     </div>
                 </div>
 
-                {/* QUÉ INCLUIR EN EL MENSAJE */}
-                <div style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: 8,
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    background: 'var(--color-surface-sunken)',
-                    border: '1px solid var(--color-border)'
-                }}>
-                    <span className="text-xs muted" style={{ fontWeight: 700, width: '100%' }}>
-                        ¿Qué datos querés incluir?
-                    </span>
-                    {[
-                        { key: 'prod', checked: incluirProductos, set: setIncluirProductos, label: '🛒 Productos y cantidades' },
-                        { key: 'maps', checked: incluirMaps, set: setIncluirMaps, label: '🗺️ Links Google Maps' },
-                        { key: 'cont', checked: incluirContacto, set: setIncluirContacto, label: '📍 Dirección y tel. cliente' },
-                        { key: 'pago', checked: incluirPago, set: setIncluirPago, label: '💳 Estado de pago' },
-                        { key: 'log', checked: incluirLogistica, set: setIncluirLogistica, label: '📦 Bultos, horario y notas' }
-                    ].map((tog) => (
-                        <label key={tog.key} className="row gap-xs text-xs" style={{ cursor: 'pointer', fontWeight: 600 }}>
-                            <input
-                                type="checkbox"
-                                checked={tog.checked}
-                                onChange={(e) => {
-                                    tog.set(e.target.checked);
-                                    setTextoEditado(null);
-                                }}
-                            />
-                            <span>{tog.label}</span>
-                        </label>
-                    ))}
-                </div>
-
-                {/* VISTA PREVIA EDITABLE */}
-                <div className="field">
-                    <div className="spread" style={{ gap: 8, flexWrap: 'wrap' }}>
-                        <label>
-                            Vista previa del mensaje {loading ? '(cargando productos…)' : `(${textoFinal.length} caracteres)`}
-                        </label>
-                        {textoEditado !== null && (
-                            <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                onClick={() => setTextoEditado(null)}
-                                style={{ padding: '2px 8px', fontSize: 11.5 }}
-                            >
-                                ↺ Restaurar automático
-                            </button>
-                        )}
-                    </div>
-                    <textarea
-                        rows={detalles.length === 1 ? 10 : 11}
-                        value={loading ? 'Cargando detalle completo de productos…' : textoFinal}
-                        disabled={loading}
-                        onChange={(e) => setTextoEditado(e.target.value)}
-                        style={{
-                            width: '100%',
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: 12,
-                            lineHeight: 1.45,
-                            resize: 'vertical'
-                        }}
-                    />
-                </div>
-
-                {/* AVISO SI EL MENSAJE ES MUY LARGO O TIENE VARIOS TRAMOS */}
-                {(mensajeEsLargo || tramosCalculados.length > 1) && (
-                    <div style={{
-                        padding: '10px 12px',
-                        borderRadius: 8,
-                        background: '#EFF6FF',
-                        border: '1px solid #BFDBFE',
-                        fontSize: 12.5,
-                        color: '#1E3A8A'
-                    }}>
-                        <div style={{ fontWeight: 700, marginBottom: 6 }}>
-                            {mensajeEsLargo
-                                ? '⚠️ El mensaje es largo para un solo WhatsApp. Podés mandarlo separado por tramo o pedido por pedido:'
-                                : '🧭 Esta ruta tiene varios tramos. Podés mandar cada tramo por separado:'}
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                            {tramosCalculados.map((tr) => (
-                                <a
-                                    key={tr.tramo}
-                                    href={buildWhatsAppUrl(telefono, buildMensajeTramo(tr))}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="btn btn-sm"
-                                    style={{ background: '#059669', color: '#FFFFFF', border: 'none', textDecoration: 'none', fontWeight: 700 }}
-                                >
-                                    📲 Enviar Tramo {tr.tramo} ({tr.desde}–{tr.hasta})
-                                </a>
-                            ))}
-                        </div>
+                {/* 2. MODO: TODO JUNTO VS UNO POR UNO (SOLO SI HAY MÁS DE 1 PEDIDO) */}
+                {!esUnSoloPedido && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, background: 'var(--color-surface-sunken)', padding: 4, borderRadius: 10, border: '1px solid var(--color-border)' }}>
+                        <button
+                            type="button"
+                            className={`btn btn-sm ${modoEnvio === 'juntos' ? 'btn-primary' : 'btn-ghost'}`}
+                            onClick={() => setModoEnvio('juntos')}
+                            style={{ justifyContent: 'center', fontWeight: 800 }}
+                        >
+                            📲 Mandar todo junto
+                        </button>
+                        <button
+                            type="button"
+                            className={`btn btn-sm ${modoEnvio === 'uno_a_uno' ? 'btn-primary' : 'btn-ghost'}`}
+                            onClick={() => setModoEnvio('uno_a_uno')}
+                            style={{ justifyContent: 'center', fontWeight: 800 }}
+                        >
+                            📩 Mandar uno por uno ({detalles.length})
+                        </button>
                     </div>
                 )}
 
-                {/* BOTONES PRINCIPALES DE ENVÍO */}
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <a
-                            href={buildWhatsAppUrl(telefono, textoFinal)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn"
-                            style={{
-                                background: '#16A34A',
-                                color: '#FFFFFF',
-                                border: 'none',
-                                fontWeight: 800,
-                                textDecoration: 'none',
-                                opacity: loading ? 0.6 : 1,
-                                pointerEvents: loading ? 'none' : 'auto'
-                            }}
-                        >
-                            📲 Enviar por WhatsApp
-                        </a>
-                        <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={loading || !textoFinal}
-                            onClick={() => handleCopiar(textoFinal)}
-                            style={{ fontWeight: 700 }}
-                        >
-                            📋 Copiar mensaje
-                        </button>
+                {loading ? (
+                    <div className="muted text-sm" style={{ padding: '24px 0', textAlign: 'center' }}>
+                        Cargando los productos de cada pedido…
                     </div>
-                    <button type="button" className="btn btn-ghost" onClick={onClose}>
-                        Cerrar
-                    </button>
-                </div>
-
-                {/* ENVÍO INDIVIDUAL PEDIDO POR PEDIDO */}
-                {detalles.length > 1 && (
-                    <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: 12 }}>
-                        <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 8 }}>
-                            O mandá cada pedido por separado (1 clic):
+                ) : (esUnSoloPedido || modoEnvio === 'juntos') ? (
+                    <div className="stack gap-sm">
+                        {/* TARJETA RESUMEN CLARA */}
+                        <div style={{
+                            padding: '12px 14px',
+                            borderRadius: 10,
+                            background: 'var(--color-surface-sunken)',
+                            border: '1px solid var(--color-border)',
+                            fontSize: 13.5,
+                            lineHeight: 1.5
+                        }}>
+                            {esUnSoloPedido ? (
+                                <>
+                                    <div style={{ fontWeight: 800, fontSize: 15 }}>
+                                        📍 {detalles[0].direccion_entrega || detalles[0].cliente_direccion || 'Sin dirección'}
+                                    </div>
+                                    <div className="muted text-xs" style={{ marginTop: 3 }}>
+                                        <strong>{detalles[0].cliente_nombre}</strong> · {detalles[0].numero} · 📦 {Math.max(1, Number(detalles[0].bultos) || 1)} bulto(s) · {resumenViaje.totalItems} producto(s)
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    <div style={{ fontWeight: 800 }}>
+                                        Listo para enviar: {detalles.length} pedido(s) · {resumenViaje.totalBultos} bulto(s) · {resumenViaje.totalItems} producto(s)
+                                    </div>
+                                    <div className="muted text-xs" style={{ marginTop: 2 }}>
+                                        Incluye dirección, teléfono del cliente, qué lleva cada pedido, si está pago y links de Google Maps.
+                                    </div>
+                                </>
+                            )}
                         </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 140, overflowY: 'auto' }}>
-                            {detalles.map((r, idx) => {
-                                const msgOne = `${driverNombre ? `Hola *${driverNombre}*! ` : ''}Detalle parada #${idx + 1}:\n\n${formatearBloquePedido(r, null, opts)}`;
-                                return (
+
+                        {/* BOTÓN(ES) PRINCIPALES */}
+                        {!esUnSoloPedido && (esVariosMapas || mensajeEsLargo) ? (
+                            <div className="stack gap-xs">
+                                <div className="text-xs muted" style={{ fontWeight: 700 }}>
+                                    Como son varios pedidos, mandalo por partes para que WhatsApp no corte el mensaje:
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8 }}>
+                                    {tramosCalculados.map((tr) => (
+                                        <a
+                                            key={tr.tramo}
+                                            href={buildWhatsAppUrl(telefono, buildMensajeMapa(tr))}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="btn"
+                                            style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', fontWeight: 800, justifyContent: 'center', textDecoration: 'none' }}
+                                        >
+                                            📲 Mandar Mapa {tr.tramo} (paradas {tr.desde}–{tr.hasta})
+                                        </a>
+                                    ))}
+                                </div>
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary btn-sm"
+                                        onClick={() => handleCopiar(textoFinal)}
+                                        style={{ fontWeight: 700 }}
+                                    >
+                                        📋 Copiar todo junto
+                                    </button>
+                                </div>
+                            </div>
+                        ) : (
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                <a
+                                    href={buildWhatsAppUrl(telefono, textoFinal)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="btn"
+                                    style={{
+                                        flex: 1,
+                                        minWidth: 220,
+                                        background: '#16A34A',
+                                        color: '#FFFFFF',
+                                        border: 'none',
+                                        fontWeight: 800,
+                                        fontSize: 15,
+                                        padding: '12px 18px',
+                                        justifyContent: 'center',
+                                        textDecoration: 'none'
+                                    }}
+                                >
+                                    📲 Abrir WhatsApp y Enviar
+                                </a>
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() => handleCopiar(textoFinal)}
+                                    style={{ fontWeight: 700, padding: '12px 16px' }}
+                                >
+                                    📋 Copiar texto
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                    /* MODO UNO POR UNO CON TILDES DE ENVIADO */
+                    <div className="stack gap-xs" style={{ maxHeight: 330, overflowY: 'auto', paddingRight: 2 }}>
+                        {detalles.map((r, idx) => {
+                            const dir = r.direccion_entrega || r.cliente_direccion || 'Sin dirección';
+                            const items = Array.isArray(r.items) ? r.items : [];
+                            const prodPreview = items.length > 0
+                                ? items.slice(0, 3).map((it) => `${it.cantidad} ${it.unidad_medida || 'kg'} ${it.producto_nombre || ''}`).join(', ') + (items.length > 3 ? ` (+${items.length - 3} más)` : '')
+                                : 'Sin detalle de productos';
+                            const pagoInfo = getEstadoPagoTexto(r);
+                            const yaEnviado = enviadosIds.has(Number(r.id));
+                            const msgOne = `${driverNombre ? `Hola *${driverNombre}*! ` : ''}Pedido #${idx + 1}:\n\n${formatearBloquePedido(r, null, opts)}`;
+
+                            return (
+                                <div
+                                    key={r.id}
+                                    style={{
+                                        padding: '10px 12px',
+                                        borderRadius: 10,
+                                        border: `1px solid ${yaEnviado ? '#86EFAC' : 'var(--color-border)'}`,
+                                        background: yaEnviado ? '#F0FDF4' : 'var(--color-surface)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 10,
+                                        flexWrap: 'wrap'
+                                    }}
+                                >
+                                    <div style={{ flex: 1, minWidth: 210 }}>
+                                        <div style={{ fontWeight: 800, fontSize: 13.5, lineHeight: 1.3 }}>
+                                            📍 {dir}
+                                        </div>
+                                        <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                            <strong>#{idx + 1} · {r.cliente_nombre}</strong> · {r.numero} ·{' '}
+                                            <span style={{ color: pagoInfo.color, fontWeight: 700 }}>{pagoInfo.corto}</span>
+                                        </div>
+                                        <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                            🛒 {prodPreview}
+                                        </div>
+                                    </div>
                                     <a
-                                        key={r.id}
                                         href={buildWhatsAppUrl(telefono, msgOne)}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="btn btn-secondary btn-sm"
-                                        style={{ textDecoration: 'none', fontSize: 12, fontWeight: 600 }}
-                                        title={`Enviar solo ${r.numero} (${r.cliente_nombre}) por WhatsApp`}
+                                        onClick={() => marcarEnviado(r.id)}
+                                        className="btn btn-sm"
+                                        style={{
+                                            background: yaEnviado ? '#059669' : '#16A34A',
+                                            color: '#FFFFFF',
+                                            border: 'none',
+                                            textDecoration: 'none',
+                                            fontWeight: 700,
+                                            flexShrink: 0
+                                        }}
                                     >
-                                        📲 #{idx + 1} {r.numero} · {r.cliente_nombre}
+                                        {yaEnviado ? '✅ Enviado' : '📲 Enviar'}
                                     </a>
-                                );
-                            })}
-                        </div>
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
+
+                {/* OPCIONES AVANZADAS COLAPSABLES */}
+                <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: 10 }}>
+                    <div className="spread" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setMostrarAvanzado((prev) => !prev)}
+                            style={{ fontWeight: 700, fontSize: 12.5 }}
+                        >
+                            ⚙️ {mostrarAvanzado ? 'Ocultar vista previa y opciones' : 'Personalizar o editar el texto'}
+                        </button>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
+                            Cerrar
+                        </button>
+                    </div>
+
+                    {mostrarAvanzado && (
+                        <div className="stack gap-sm" style={{ marginTop: 10 }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                                {[
+                                    { key: 'prod', checked: incluirProductos, set: setIncluirProductos, label: 'Productos' },
+                                    { key: 'maps', checked: incluirMaps, set: setIncluirMaps, label: 'Google Maps' },
+                                    { key: 'cont', checked: incluirContacto, set: setIncluirContacto, label: 'Dirección y tel.' },
+                                    { key: 'pago', checked: incluirPago, set: setIncluirPago, label: 'Pago' },
+                                    { key: 'log', checked: incluirLogistica, set: setIncluirLogistica, label: 'Bultos y horario' }
+                                ].map((tog) => (
+                                    <label key={tog.key} className="row gap-xs text-xs" style={{ cursor: 'pointer', fontWeight: 600 }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={tog.checked}
+                                            onChange={(e) => {
+                                                tog.set(e.target.checked);
+                                                setTextoEditado(null);
+                                            }}
+                                        />
+                                        <span>{tog.label}</span>
+                                    </label>
+                                ))}
+                            </div>
+
+                            <div className="field">
+                                <div className="spread">
+                                    <label>Texto del mensaje</label>
+                                    {textoEditado !== null && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            onClick={() => setTextoEditado(null)}
+                                            style={{ fontSize: 11.5 }}
+                                        >
+                                            ↺ Restaurar automático
+                                        </button>
+                                    )}
+                                </div>
+                                <textarea
+                                    rows={8}
+                                    value={textoFinal}
+                                    onChange={(e) => setTextoEditado(e.target.value)}
+                                    style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: 1.4 }}
+                                />
+                            </div>
+                        </div>
+                    )}
+                </div>
             </div>
         </Modal>
     );

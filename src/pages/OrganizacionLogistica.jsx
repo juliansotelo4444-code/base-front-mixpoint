@@ -1,10 +1,8 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import client from '../api/client';
-import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import OrganizadorPedidosPanel from '../components/OrganizadorPedidosPanel';
-import ArmadorTramosPanel from '../components/ArmadorTramosPanel';
 import SalidaMaterialesPanel from '../components/SalidaMaterialesPanel';
 import RutasPredeterminadasPanel from '../components/RutasPredeterminadasPanel';
 import ActiveOrdersMap from '../components/ActiveOrdersMap';
@@ -14,23 +12,37 @@ import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
 import EnviarConductorModal from '../components/EnviarConductorModal';
 import { getLocalOrderById } from '../db/localDb';
 
-const VISTAS_VALIDAS = ['organizar', 'tramos', 'materiales', 'rutas', 'mapa'];
+const VISTAS_VALIDAS = ['organizar', 'materiales', 'mapa', 'rutas'];
+const ESTADOS_ACTIVOS_LOGISTICA = new Set(['pendiente', 'en_preparacion', 'esperando_pago', 'en_camino']);
+const DIAS_PEDIDO_VIEJO = 14;
+
+function esPedidoViejo(r, diasMax = DIAS_PEDIDO_VIEJO) {
+    const raw = String(r?.fecha || '').slice(0, 10);
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return false;
+    const fechaPedido = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const ahora = new Date();
+    const hoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+    return (hoy - fechaPedido) / (1000 * 60 * 60 * 24) > diasMax;
+}
 
 export default function OrganizacionLogistica() {
-    const { tienePermiso } = useAuth();
     const [searchParams, setSearchParams] = useSearchParams();
     const vistaQuery = searchParams.get('vista');
-    const [vistaActual, setVistaActual] = useState(() => (
-        VISTAS_VALIDAS.includes(vistaQuery) ? vistaQuery : 'organizar'
-    ));
+    const [vistaActual, setVistaActual] = useState(() => {
+        if (vistaQuery === 'tramos') return 'organizar';
+        return VISTAS_VALIDAS.includes(vistaQuery) ? vistaQuery : 'organizar';
+    });
 
     const [remitos, setRemitos] = useState([]);
     const [usuariosEquipo, setUsuariosEquipo] = useState([]);
     const [rutasPredeterminadas, setRutasPredeterminadas] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [mostrarViejos, setMostrarViejos] = useState(false);
+    const [cerrandoViejos, setCerrandoViejos] = useState(false);
+    const [avisoLogistica, setAvisoLogistica] = useState('');
     const [materialesFiltro, setMaterialesFiltro] = useState({ remitos: null, titulo: '' });
-    const [tramosDraft, setTramosDraft] = useState({ remitos: null, titulo: '' });
-    const [conductorModal, setConductorModal] = useState(null); // { remitos, titulo, defaultDriverId, tramosMaps }
+    const [conductorModal, setConductorModal] = useState(null);
     const [hojaDeRutaIds, setHojaDeRutaIds] = useState(null);
     const [filtroMapaDriver, setFiltroMapaDriver] = useState('todos');
     const [remitoImprimir, setRemitoImprimir] = useState(null);
@@ -39,6 +51,10 @@ export default function OrganizacionLogistica() {
     const socketTimerRef = useRef(null);
 
     useEffect(() => {
+        if (vistaQuery === 'tramos') {
+            setVistaActual('organizar');
+            return;
+        }
         if (VISTAS_VALIDAS.includes(vistaQuery) && vistaQuery !== vistaActual) {
             setVistaActual(vistaQuery);
         }
@@ -106,18 +122,72 @@ export default function OrganizacionLogistica() {
 
     useKanbanSocket(handleSocketEvento);
 
-    const remitosActivos = useMemo(
-        () => remitos.filter((r) => ['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado)),
+    const remitosActivosTodos = useMemo(
+        () => remitos.filter((r) => ESTADOS_ACTIVOS_LOGISTICA.has(String(r?.estado || '').trim().toLowerCase())),
         [remitos]
+    );
+
+    const { remitosRecientes, remitosViejos } = useMemo(() => {
+        const recientes = [];
+        const viejos = [];
+        for (const r of remitosActivosTodos) {
+            if (esPedidoViejo(r, DIAS_PEDIDO_VIEJO)) viejos.push(r);
+            else recientes.push(r);
+        }
+        return { remitosRecientes: recientes, remitosViejos: viejos };
+    }, [remitosActivosTodos]);
+
+    const remitosActivos = useMemo(
+        () => (mostrarViejos ? remitosActivosTodos : remitosRecientes),
+        [mostrarViejos, remitosActivosTodos, remitosRecientes]
     );
 
     const kpis = useMemo(() => {
         const totalBultos = remitosActivos.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
-        const totalKg = Math.round(remitosActivos.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 100) / 100;
-        const programados = remitosActivos.filter((r) => Boolean(r.fecha_entrega_programada)).length;
         const sinRepartidor = remitosActivos.filter((r) => !r.repartidor_asignado_id).length;
-        return { activos: remitosActivos.length, totalBultos, totalKg, programados, sinRepartidor };
+        return { activos: remitosActivos.length, totalBultos, sinRepartidor };
     }, [remitosActivos]);
+
+    const handleMarcarEntregado = useCallback(async (remito) => {
+        if (!remito?.id) return false;
+        try {
+            await client.put(`/remitos/${remito.id}/estado`, { estado: 'entregado' });
+            lastLocalMutationRef.current = Date.now();
+            setRemitos((prev) => prev.map((r) => (
+                Number(r.id) === Number(remito.id) ? { ...r, estado: 'entregado', stock_descontado: true } : r
+            )));
+            return true;
+        } catch (err) {
+            setAvisoLogistica(`⚠️ ${err.response?.data?.error || `No se pudo marcar ${remito.numero} como entregado.`}`);
+            return false;
+        }
+    }, []);
+
+    const handleCerrarViejosComoEntregados = useCallback(async () => {
+        if (cerrandoViejos || remitosViejos.length === 0) return;
+        const ids = remitosViejos.map((r) => Number(r.id)).filter(Boolean);
+        const ok = window.confirm(
+            `¿Marcar estos ${ids.length} pedidos viejos (de hace más de ${DIAS_PEDIDO_VIEJO} días) como ENTREGADOS?\n\n` +
+            `Saldrán de Logística y Depósito.\n` +
+            `Si ya tenían stock descontado o cargo en cuenta corriente, NO se duplicará nada.`
+        );
+        if (!ok) return;
+        setCerrandoViejos(true);
+        try {
+            const { data } = await client.post('/remitos/marcar-entregados-lote', { remito_ids: ids });
+            lastLocalMutationRef.current = Date.now();
+            const cerradosSet = new Set((data?.remito_ids || ids).map(Number));
+            setRemitos((prev) => prev.map((r) => (
+                cerradosSet.has(Number(r.id)) ? { ...r, estado: 'entregado', stock_descontado: true } : r
+            )));
+            setMostrarViejos(false);
+            setAvisoLogistica(`✅ Se cerraron ${data?.actualizados ?? cerradosSet.size} pedidos viejos como entregados sin duplicar stock ni saldos.`);
+        } catch (err) {
+            setAvisoLogistica(`⚠️ ${err.response?.data?.error || 'No se pudieron cerrar los pedidos viejos.'}`);
+        } finally {
+            setCerrandoViejos(false);
+        }
+    }, [cerrandoViejos, remitosViejos]);
 
     const handleMapOrdersChange = useCallback((evt) => {
         if ((evt?.type === 'repartidor' || evt?.type === 'ubicacion') && evt.remito) {
@@ -131,11 +201,6 @@ export default function OrganizacionLogistica() {
         if (!Array.isArray(lista) || lista.length === 0) return;
         setConductorModal({ remitos: lista, titulo, defaultDriverId, tramosMaps });
     }, []);
-
-    const abrirArmarTramos = useCallback((lista, titulo = '') => {
-        setTramosDraft({ remitos: lista, titulo });
-        cambiarVista('tramos');
-    }, [cambiarVista]);
 
     async function abrirDetalleRemito(r) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -152,48 +217,99 @@ export default function OrganizacionLogistica() {
 
     return (
         <div className="stack gap-md">
-            {/* CABECERA COMPACTA CON RESUMEN EN 1 LÍNEA (ZONAS VISIBLES SIN SCROLL) */}
+            {/* CABECERA ULTRA LIMPIA */}
             <div className="spread page-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
                     <h1 style={{ fontSize: 24, fontWeight: 800, margin: 0, color: 'var(--color-primary-dark)' }}>
-                        📦 Organización Logística
+                        🚚 Logística y Armado de Viajes
                     </h1>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
-                        <span className="badge badge-neutral" style={{ fontWeight: 700 }}>
-                            {kpis.activos} activos · {kpis.totalBultos} bultos · {kpis.totalKg} kg
-                        </span>
-                        <span className={`badge ${kpis.sinRepartidor > 0 ? 'badge-warning' : 'badge-success'}`} style={{ fontWeight: 700 }}>
-                            {kpis.sinRepartidor > 0 ? `🟡 ${kpis.sinRepartidor} sin chofer` : '✅ Todos con chofer'}
-                        </span>
-                        <span className="badge badge-neutral" style={{ fontWeight: 600 }}>
-                            📅 {kpis.programados} prog. · {kpis.activos - kpis.programados} sin día
-                        </span>
-                    </div>
+                    <p className="muted text-sm" style={{ marginTop: 4 }}>
+                        <strong>{kpis.activos}</strong> pedidos para entregar · <strong>{kpis.totalBultos}</strong> bultos ·{' '}
+                        <strong style={{ color: kpis.sinRepartidor > 0 ? '#B45309' : '#047857' }}>
+                            {kpis.sinRepartidor > 0 ? `${kpis.sinRepartidor} sin chofer` : 'todos con chofer'}
+                        </strong>
+                    </p>
                 </div>
 
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                    {tienePermiso('/deposito-kanban') && (
-                        <Link to="/deposito-kanban" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 700 }}>
-                            📋 Depósito
-                        </Link>
-                    )}
-                    {tienePermiso('/mi-ruta') && (
-                        <Link to="/mi-ruta" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 700 }}>
-                            🚚 Mi Ruta
-                        </Link>
-                    )}
-                    {tienePermiso('/remitos') && (
-                        <Link to="/remitos" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 700 }}>
-                            📄 Remitos
-                        </Link>
-                    )}
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={cargar}>
-                        🔄 Actualizar
-                    </button>
-                </div>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={cargar} style={{ fontWeight: 700 }}>
+                    🔄 Actualizar
+                </button>
             </div>
 
-            {/* 5 PESTAÑAS CORTAS Y CLARAS */}
+            {avisoLogistica && (
+                <div
+                    className="alert-banner"
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        background: avisoLogistica.startsWith('⚠️') ? '#FEF2F2' : '#ECFDF5',
+                        border: avisoLogistica.startsWith('⚠️') ? '1px solid #FECACA' : '1px solid #A7F3D0',
+                        color: avisoLogistica.startsWith('⚠️') ? '#991B1B' : '#065F46',
+                        fontWeight: 700
+                    }}
+                >
+                    <span>{avisoLogistica}</span>
+                    <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setAvisoLogistica('')}
+                        style={{ padding: '2px 8px', color: 'inherit' }}
+                        title="Cerrar aviso"
+                    >
+                        ✕
+                    </button>
+                </div>
+            )}
+
+            {remitosViejos.length > 0 && (
+                <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: '#FFFBEB',
+                    border: '1px solid #FCD34D',
+                    color: '#92400E',
+                    fontSize: 13
+                }}>
+                    <span>
+                        ⚠️ Hay <strong>{remitosViejos.length} pedidos viejos</strong> (de hace más de {DIAS_PEDIDO_VIEJO} días) sin cerrar como entregados —{' '}
+                        {mostrarViejos ? 'mostrándolos ahora.' : 'ocultos para no entorpecer.'}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setMostrarViejos((prev) => !prev)}
+                            style={{ fontWeight: 700, padding: '4px 10px' }}
+                        >
+                            {mostrarViejos ? '🙈 Ocultar viejos' : `👁️ Ver esos ${remitosViejos.length}`}
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={cerrandoViejos}
+                            onClick={handleCerrarViejosComoEntregados}
+                            style={{
+                                background: '#059669',
+                                color: '#FFFFFF',
+                                border: 'none',
+                                fontWeight: 800,
+                                padding: '4px 10px'
+                            }}
+                        >
+                            {cerrandoViejos ? 'Cerrando…' : `✅ Marcar los ${remitosViejos.length} como entregados`}
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* 4 PESTAÑAS CLARAS */}
             <div style={{
                 display: 'flex',
                 gap: 6,
@@ -204,11 +320,10 @@ export default function OrganizacionLogistica() {
                 border: '1px solid var(--color-border)'
             }}>
                 {[
-                    { id: 'organizar', label: `📍 Pedidos por Zona (${remitosActivos.length})` },
-                    { id: 'tramos', label: '🗺️ Armar Tramos y Enviar' },
-                    { id: 'materiales', label: '📦 Salida de Materiales' },
-                    { id: 'rutas', label: `🧭 Rutas Fijas (${rutasPredeterminadas.length})` },
-                    { id: 'mapa', label: '🗺️ Mapa' }
+                    { id: 'organizar', label: `🚚 Armar Viajes (${remitosActivos.length})` },
+                    { id: 'materiales', label: '📦 Qué Cargar' },
+                    { id: 'mapa', label: '🗺️ Ver Mapa' },
+                    { id: 'rutas', label: `⭐ Rutas Fijas (${rutasPredeterminadas.length})` }
                 ].map((tabItem) => (
                     <button
                         key={tabItem.id}
@@ -224,7 +339,7 @@ export default function OrganizacionLogistica() {
 
             {loading ? (
                 <div className="card card-pad muted" style={{ textAlign: 'center', padding: 36 }}>
-                    Cargando organización logística...
+                    Cargando pedidos…
                 </div>
             ) : (
                 <>
@@ -241,28 +356,14 @@ export default function OrganizacionLogistica() {
                                     cargar();
                                 }
                             }}
+                            onMarcarEntregado={handleMarcarEntregado}
                             onVerMaterialesGrupo={(lista, titulo) => {
                                 setMaterialesFiltro({ remitos: lista, titulo });
                                 cambiarVista('materiales');
                             }}
-                            onArmarTramos={abrirArmarTramos}
-                            onEnviarConductor={abrirEnviarConductor}
-                            onVerRemito={abrirDetalleRemito}
-                        />
-                    )}
-
-                    {vistaActual === 'tramos' && (
-                        <ArmadorTramosPanel
-                            remitosActivos={remitosActivos}
-                            remitosIniciales={tramosDraft.remitos}
-                            tituloInicial={tramosDraft.titulo}
-                            usuariosEquipo={usuariosEquipo}
-                            onSaved={() => {
-                                lastLocalMutationRef.current = Date.now();
-                                cargar();
-                            }}
                             onEnviarConductor={abrirEnviarConductor}
                             onAbrirHojaA4={(ids) => setHojaDeRutaIds(ids)}
+                            onVerRemito={abrirDetalleRemito}
                         />
                     )}
 
@@ -272,6 +373,18 @@ export default function OrganizacionLogistica() {
                             tituloFiltro={materialesFiltro.titulo}
                             onLimpiarFiltro={() => setMaterialesFiltro({ remitos: null, titulo: '' })}
                             onAbrirHojaA4={(ids) => setHojaDeRutaIds(ids)}
+                        />
+                    )}
+
+                    {vistaActual === 'mapa' && (
+                        <ActiveOrdersMap
+                            remitos={remitosActivos}
+                            usuarios={usuariosEquipo}
+                            selectedDriverFilter={filtroMapaDriver}
+                            onSelectDriverFilter={setFiltroMapaDriver}
+                            onOrdersChange={handleMapOrdersChange}
+                            onVerRemito={(r) => abrirDetalleRemito(r)}
+                            height={540}
                         />
                     )}
 
@@ -288,22 +401,10 @@ export default function OrganizacionLogistica() {
                             }}
                         />
                     )}
-
-                    {vistaActual === 'mapa' && (
-                        <ActiveOrdersMap
-                            remitos={remitosActivos}
-                            usuarios={usuariosEquipo}
-                            selectedDriverFilter={filtroMapaDriver}
-                            onSelectDriverFilter={setFiltroMapaDriver}
-                            onOrdersChange={handleMapOrdersChange}
-                            onVerRemito={(r) => abrirDetalleRemito(r)}
-                            height={540}
-                        />
-                    )}
                 </>
             )}
 
-            {/* MODAL ENVIAR DETALLE AL CONDUCTOR (WHATSAPP / COPIAR) */}
+            {/* MODAL MANDAR AL CHOFER (TODO JUNTO O UNO POR UNO) */}
             <EnviarConductorModal
                 isOpen={Boolean(conductorModal)}
                 onClose={() => setConductorModal(null)}
