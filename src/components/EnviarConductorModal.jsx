@@ -160,6 +160,7 @@ export default function EnviarConductorModal({
     const [telefono, setTelefono] = useState('');
     const [modoEnvio, setModoEnvio] = useState('juntos'); // 'juntos' | 'uno_a_uno'
     const [enviadosIds, setEnviadosIds] = useState(() => new Set());
+    const [enviadosMapas, setEnviadosMapas] = useState(() => new Set());
     const [mostrarAvanzado, setMostrarAvanzado] = useState(false);
     const [incluirProductos, setIncluirProductos] = useState(true);
     const [incluirMaps, setIncluirMaps] = useState(true);
@@ -178,6 +179,7 @@ export default function EnviarConductorModal({
         setErrorCarga('');
         setModoEnvio('juntos');
         setEnviadosIds(new Set());
+        setEnviadosMapas(new Set());
         setMostrarAvanzado(false);
 
         const ids = (remitos || []).map((r) => Number(r?.id)).filter((n) => Number.isFinite(n) && n > 0);
@@ -251,6 +253,14 @@ export default function EnviarConductorModal({
         setEnviadosIds((prev) => {
             const next = new Set(prev);
             next.add(Number(id));
+            return next;
+        });
+    };
+
+    const marcarMapaEnviado = (tramoNum) => {
+        setEnviadosMapas((prev) => {
+            const next = new Set(prev);
+            next.add(Number(tramoNum));
             return next;
         });
     };
@@ -376,28 +386,38 @@ export default function EnviarConductorModal({
                             onChange={(e) => handleChangeTelefono(e.target.value)}
                             placeholder="Ej: 11 5555-6666 (se guarda solo)"
                         />
+                        <span className="text-xs muted" style={{ marginTop: 2, display: 'block' }}>
+                            Se guarda en este equipo para no volver a escribirlo la próxima vez.
+                        </span>
                     </div>
                 </div>
 
                 {/* 2. MODO: TODO JUNTO VS UNO POR UNO (SOLO SI HAY MÁS DE 1 PEDIDO) */}
                 {!esUnSoloPedido && (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, background: 'var(--color-surface-sunken)', padding: 4, borderRadius: 10, border: '1px solid var(--color-border)' }}>
-                        <button
-                            type="button"
-                            className={`btn btn-sm ${modoEnvio === 'juntos' ? 'btn-primary' : 'btn-ghost'}`}
-                            onClick={() => setModoEnvio('juntos')}
-                            style={{ justifyContent: 'center', fontWeight: 800 }}
-                        >
-                            📲 Mandar todo junto
-                        </button>
-                        <button
-                            type="button"
-                            className={`btn btn-sm ${modoEnvio === 'uno_a_uno' ? 'btn-primary' : 'btn-ghost'}`}
-                            onClick={() => setModoEnvio('uno_a_uno')}
-                            style={{ justifyContent: 'center', fontWeight: 800 }}
-                        >
-                            📩 Mandar uno por uno ({detalles.length})
-                        </button>
+                    <div className="stack gap-xs">
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, background: 'var(--color-surface-sunken)', padding: 4, borderRadius: 10, border: '1px solid var(--color-border)' }}>
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${modoEnvio === 'juntos' ? 'btn-primary' : 'btn-ghost'}`}
+                                onClick={() => setModoEnvio('juntos')}
+                                style={{ justifyContent: 'center', fontWeight: 800 }}
+                            >
+                                📲 Mandar todo junto
+                            </button>
+                            <button
+                                type="button"
+                                className={`btn btn-sm ${modoEnvio === 'uno_a_uno' ? 'btn-primary' : 'btn-ghost'}`}
+                                onClick={() => setModoEnvio('uno_a_uno')}
+                                style={{ justifyContent: 'center', fontWeight: 800 }}
+                            >
+                                📩 Mandar uno por uno ({detalles.length})
+                            </button>
+                        </div>
+                        <div className="text-xs muted">
+                            {modoEnvio === 'juntos'
+                                ? 'Ideal para viajes cortos: arma 1 solo mensaje (o 1 por mapa si son más de 10 paradas) con el link de Google Maps y todos los detalles.'
+                                : 'Ideal para no confundirse: mandás cada pedido en un mensaje separado y te marca "✅ Enviado" para saber cuáles ya mandaste.'}
+                        </div>
                     </div>
                 )}
 
@@ -444,18 +464,34 @@ export default function EnviarConductorModal({
                                     Como son varios pedidos, mandalo por partes para que WhatsApp no corte el mensaje:
                                 </div>
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8 }}>
-                                    {tramosCalculados.map((tr) => (
-                                        <a
-                                            key={tr.tramo}
-                                            href={buildWhatsAppUrl(telefono, buildMensajeMapa(tr))}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="btn"
-                                            style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', fontWeight: 800, justifyContent: 'center', textDecoration: 'none' }}
-                                        >
-                                            📲 Mandar Mapa {tr.tramo} (paradas {tr.desde}–{tr.hasta})
-                                        </a>
-                                    ))}
+                                    {tramosCalculados.map((tr) => {
+                                        const mapaEnviado = enviadosMapas.has(Number(tr.tramo));
+                                        return (
+                                            <a
+                                                key={tr.tramo}
+                                                href={buildWhatsAppUrl(telefono, buildMensajeMapa(tr))}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                onClick={() => marcarMapaEnviado(tr.tramo)}
+                                                className="btn"
+                                                style={{
+                                                    background: mapaEnviado ? '#059669' : '#16A34A',
+                                                    color: '#FFFFFF',
+                                                    border: mapaEnviado ? '2px solid #065F46' : 'none',
+                                                    fontWeight: 800,
+                                                    justifyContent: 'center',
+                                                    textDecoration: 'none'
+                                                }}
+                                            >
+                                                {mapaEnviado
+                                                    ? `✅ Mapa ${tr.tramo} enviado (paradas ${tr.desde}–${tr.hasta})`
+                                                    : `📲 Mandar Mapa ${tr.tramo} (paradas ${tr.desde}–${tr.hasta})`}
+                                            </a>
+                                        );
+                                    })}
+                                </div>
+                                <div className="text-xs muted">
+                                    Al abrir WhatsApp cada botón cambia a <strong>✅ enviado</strong> para no repetir mapas ni olvidarte de ninguno.
                                 </div>
                                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                                     <button

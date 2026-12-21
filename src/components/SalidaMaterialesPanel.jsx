@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import client from '../api/client';
+import GuiaRapidaBox from './GuiaRapidaBox';
 import { getFechaHoyLocal, formatearFecha } from '../utils/fechas';
 import { getFranjaInfo } from '../utils/geocoding';
 
@@ -194,6 +195,18 @@ export default function SalidaMaterialesPanel({
 
     return (
         <div className="stack gap-md">
+            <GuiaRapidaBox
+                storageKey="salida_materiales"
+                titulo="¿Cómo se usa Qué Cargar / Salida de Materiales?"
+                resumen="Esta lista junta todos los productos de los pedidos seleccionados para que el depósito cargue rápido y sin errores."
+                pasos={[
+                    { titulo: '1. Revisá los totales', texto: 'Muestra cuántos kilos y unidades salen en total, separando lo que falta armar (⏳) de lo que ya está en camino (🚚).' },
+                    { titulo: '2. Tildá lo que ya cargaste', texto: 'Tocá "Cargado" en cada fila para llevar el checklist del día. Se guarda solo en este dispositivo.' },
+                    { titulo: '3. Controlá alertas y desglose', texto: 'Usá "⚠️ Solo alertas stock" si falta mercadería y "Ver X pedidos ▾" para saber a qué cliente va cada producto.' },
+                    { titulo: '4. Compartí o imprimí', texto: 'Copiá la lista lista para pegar en WhatsApp del depósito o abrí la hoja A4 para imprimir.' }
+                ]}
+            />
+
             {/* BANNER DE FILTRO ACTIVO SI VIENE DE UN GRUPO O RUTA */}
             {tituloFiltro && (
                 <div style={{

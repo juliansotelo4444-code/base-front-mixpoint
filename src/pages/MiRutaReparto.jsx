@@ -10,17 +10,30 @@ import RemitoImprimible from '../components/RemitoImprimible';
 import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
 import HojaDeRutaModal from '../components/HojaDeRutaModal';
 import CuentaCorrienteModal from '../components/CuentaCorrienteModal';
+import GuiaRapidaBox from '../components/GuiaRapidaBox';
 import { esFechaDeHoy, esFechaDeEsteMes, formatearFecha } from '../utils/fechas';
 import {
-    buildGoogleMapsTramos,
+    buildGoogleMapsTramosEnOrden,
     esPedidoFragil,
     getDriverColor,
-    ordenarParadasDesdeDeposito,
+    ordenarParadasMixtasDesdeDeposito,
     haversineKm,
     DEPOSITO_MIXPOINT,
     extraerLocalidadDeDireccion,
     getFranjaInfo
 } from '../utils/geocoding';
+
+const DIAS_PEDIDO_VIEJO = 14;
+
+function esPedidoViejo(r, diasMax = DIAS_PEDIDO_VIEJO) {
+    const raw = String(r?.fecha || '').slice(0, 10);
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return false;
+    const fechaPedido = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const ahora = new Date();
+    const hoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+    return (hoy - fechaPedido) / (1000 * 60 * 60 * 24) > diasMax;
+}
 import { getPendingEntregas, enqueueEntrega, syncPendingEntregas, OFFLINE_QUEUE_EVENT } from '../utils/offlineQueue';
 import { getLocalOrderById } from '../db/localDb';
 
@@ -150,7 +163,8 @@ export default function MiRutaReparto() {
     const [sincronizandoOffline, setSincronizandoOffline] = useState(false);
     const [avisoRuta, setAvisoRuta] = useState('');
     const [busqueda, setBusqueda] = useState('');
-    const [ordenarPorCercania, setOrdenarPorCercania] = useState(true);
+    const [modoOrden, setModoOrden] = useState('auto'); // 'auto' | 'logistica' | 'distancia'
+    const [mostrarViejosRuta, setMostrarViejosRuta] = useState(false);
     const [iniciandoRuta, setIniciandoRuta] = useState(false);
     const [editandoDirId, setEditandoDirId] = useState(null);
     const [dirEditTexto, setDirEditTexto] = useState('');
@@ -282,9 +296,25 @@ export default function MiRutaReparto() {
         return remitos.filter((r) => Number(r.repartidor_asignado_id) === Number(filtroRuta));
     }, [remitos, filtroRuta, usuario?.id]);
 
-    const enRutaLista = remitosPorRepartidor.filter(r => ['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado));
+    const { enRutaTodos, enRutaRecientes, enRutaViejos } = useMemo(() => {
+        const todos = remitosPorRepartidor.filter((r) => ['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado));
+        const recientes = [];
+        const viejos = [];
+        for (const r of todos) {
+            if (esPedidoViejo(r, DIAS_PEDIDO_VIEJO)) viejos.push(r);
+            else recientes.push(r);
+        }
+        return { enRutaTodos: todos, enRutaRecientes: recientes, enRutaViejos: viejos };
+    }, [remitosPorRepartidor]);
+
+    const enRutaLista = mostrarViejosRuta ? enRutaTodos : enRutaRecientes;
     const entregadosHoyLista = remitosPorRepartidor.filter(r => ['entregado', 'facturado'].includes(r.estado) && esFechaDeHoy(r.fecha));
     const delMesLista = remitosPorRepartidor.filter(r => esFechaDeEsteMes(r.fecha) && !['cancelado', 'anulado'].includes(r.estado));
+
+    const remitosMapaVisibles = useMemo(
+        () => (mostrarViejosRuta ? remitos : remitos.filter((r) => !(['en_camino', 'en_preparacion', 'pendiente', 'esperando_pago'].includes(r.estado) && esPedidoViejo(r, DIAS_PEDIDO_VIEJO)))),
+        [remitos, mostrarViejosRuta]
+    );
 
     const kpisRuta = useMemo(() => {
         const totalBultos = enRutaLista.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
@@ -308,6 +338,15 @@ export default function MiRutaReparto() {
     if (tab === 'entregados_hoy') listaBase = entregadosHoyLista;
     else if (tab === 'mes') listaBase = delMesLista;
 
+    const hayOrdenLogistica = useMemo(
+        () => enRutaLista.some((r) => Number(r.orden_entrega) > 0),
+        [enRutaLista]
+    );
+
+    const ordenEfectivo = modoOrden === 'auto'
+        ? (hayOrdenLogistica ? 'logistica' : 'distancia')
+        : modoOrden;
+
     const filtrados = useMemo(() => {
         const filtradosBase = listaBase.filter((r) => {
             if (!busqueda.trim()) return true;
@@ -321,31 +360,45 @@ export default function MiRutaReparto() {
             );
         });
 
-        if (tab === 'ruta' && ordenarPorCercania) {
-            const { ordenados } = ordenarParadasDesdeDeposito(filtradosBase);
-            const idsOrdenados = new Set(ordenados.map((r) => r.id));
-            const conOrden = ordenados.map((r, idx) => ({
+        const anotarParadas = (lista) => lista.map((r, idx) => {
+            const hasGps = r?.lat != null && r?.lng != null && Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng));
+            return {
                 ...r,
                 _paradaNum: idx + 1,
-                _kmDesdeDeposito: Math.round(haversineKm(DEPOSITO_MIXPOINT.lat, DEPOSITO_MIXPOINT.lng, Number(r.lat), Number(r.lng)) * 10) / 10
-            }));
-            const sinCoords = filtradosBase
-                .filter((r) => !idsOrdenados.has(r.id))
-                .map((r) => ({ ...r, _paradaNum: null, _kmDesdeDeposito: null }));
-            return [...conOrden, ...sinCoords];
+                _kmDesdeDeposito: hasGps
+                    ? Math.round(haversineKm(DEPOSITO_MIXPOINT.lat, DEPOSITO_MIXPOINT.lng, Number(r.lat), Number(r.lng)) * 10) / 10
+                    : null
+            };
+        });
+
+        if (tab === 'ruta') {
+            if (ordenEfectivo === 'logistica') {
+                const conOrden = filtradosBase
+                    .filter((r) => Number(r.orden_entrega) > 0)
+                    .sort((a, b) => {
+                        const diff = Number(a.orden_entrega) - Number(b.orden_entrega);
+                        return diff !== 0 ? diff : Number(a.id) - Number(b.id);
+                    });
+                const sinOrden = filtradosBase.filter((r) => !(Number(r.orden_entrega) > 0));
+                const { ordenados: sinOrdenAuto } = ordenarParadasMixtasDesdeDeposito(sinOrden, DEPOSITO_MIXPOINT);
+                return anotarParadas([...conOrden, ...sinOrdenAuto]);
+            }
+
+            const { ordenados } = ordenarParadasMixtasDesdeDeposito(filtradosBase, DEPOSITO_MIXPOINT);
+            return anotarParadas(ordenados);
         }
 
         return filtradosBase;
-    }, [listaBase, busqueda, tab, ordenarPorCercania]);
+    }, [listaBase, busqueda, tab, ordenEfectivo]);
 
     const pendientesSalidaRuta = useMemo(
         () => (tab === 'ruta' ? filtrados.filter((r) => ['pendiente', 'en_preparacion'].includes(r.estado)) : []),
         [tab, filtrados]
     );
 
-    // Enlaces multi-tramo en Google Maps (si hay >10 paradas se divide automáticamente en Tramo 1, Tramo 2...)
+    // Enlaces multi-tramo en Google Maps respetando EXACTAMENTE el orden #1, #2, #3 visible en pantalla
     const googleMapsTramosRuta = useMemo(
-        () => buildGoogleMapsTramos(tab === 'ruta' ? filtrados : enRutaLista),
+        () => buildGoogleMapsTramosEnOrden(tab === 'ruta' ? filtrados : enRutaLista, DEPOSITO_MIXPOINT, 10),
         [tab, filtrados, enRutaLista]
     );
 
@@ -736,6 +789,46 @@ export default function MiRutaReparto() {
                 </div>
             </div>
 
+            <GuiaRapidaBox
+                storageKey="mi_ruta_repartidor"
+                titulo="¿Cómo se usa Mi Ruta de Reparto?"
+                resumen="Acá ves solo tus paradas para salir a la calle. El orden y los links de Google Maps siempre coinciden:"
+                pasos={[
+                    { titulo: '1. Revisá el orden de paradas', texto: 'Si Logística ya armó el viaje, se respeta ese orden exacto (#1, #2, #3…). Podés cambiarlo a orden por distancia (2-opt).' },
+                    { titulo: '2. Navegá con Google Maps', texto: 'Tocá el botón azul de arriba para abrir el recorrido completo (si hay más de 10 paradas se divide en Tramo 1 y Tramo 2).' },
+                    { titulo: '3. Entregá y avisá', texto: 'En cada tarjeta podés llamar, mandar WhatsApp ("Saliendo" / "Llegando") y marcar entregado con foto y cobro, incluso sin señal.' }
+                ]}
+            />
+
+            {enRutaViejos.length > 0 && (
+                <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: '#FFFBEB',
+                    border: '1px solid #FCD34D',
+                    color: '#92400E',
+                    fontSize: 12.5
+                }}>
+                    <span>
+                        ⚠️ Hay <strong>{enRutaViejos.length} pedido(s) viejo(s)</strong> (más de {DIAS_PEDIDO_VIEJO} días) sin cerrar —{' '}
+                        {mostrarViejosRuta ? 'mostrándolos ahora.' : 'ocultos para que veas solo la ruta actual.'}
+                    </span>
+                    <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setMostrarViejosRuta((prev) => !prev)}
+                        style={{ fontWeight: 700, padding: '4px 10px' }}
+                    >
+                        {mostrarViejosRuta ? '🙈 Ocultar viejos' : `👁️ Ver ${enRutaViejos.length} viejos`}
+                    </button>
+                </div>
+            )}
+
             {avisoRuta && (
                 <div style={{
                     padding: '10px 14px',
@@ -858,22 +951,31 @@ export default function MiRutaReparto() {
                         {tab === 'ruta' && (
                             <button
                                 type="button"
-                                className={`btn btn-sm ${ordenarPorCercania ? 'btn-primary' : 'btn-secondary'}`}
-                                onClick={() => setOrdenarPorCercania((v) => !v)}
+                                className="btn btn-sm btn-primary"
+                                onClick={() => setModoOrden(ordenEfectivo === 'logistica' ? 'distancia' : 'logistica')}
                                 style={{ fontWeight: 700, padding: '10px 12px', whiteSpace: 'nowrap' }}
-                                title="Ordenar paradas desde Depósito Mix Point (vecino más cercano)"
+                                title="Alternar entre el orden guardado por Logística y el cálculo automático por distancia más corta (2-opt)"
                             >
-                                🧭 {ordenarPorCercania ? 'Orden por cercanía: ON' : 'Ordenar por cercanía'}
+                                {ordenEfectivo === 'logistica'
+                                    ? '🎯 Orden de Logística (cambiar a distancia)'
+                                    : '🧭 Orden por distancia (cambiar a Logística)'}
                             </button>
                         )}
                     </div>
+                    {tab === 'ruta' && (
+                        <div className="text-xs muted">
+                            {ordenEfectivo === 'logistica'
+                                ? '💡 Respetando el orden exacto (#1, #2, #3…) guardado en Logística. Google Maps abre los tramos en ese mismo orden.'
+                                : '💡 Ordenando automáticamente por recorrido más corto (algoritmo 2-opt) desde San Isidro 2135. Google Maps respeta este orden exacto.'}
+                        </div>
+                    )}
                 </div>
             </div>
 
             {/* MAPA INTERACTIVO DE PEDIDOS ACTIVOS */}
             {mostrarMapa && (
                 <ActiveOrdersMap
-                    remitos={remitos}
+                    remitos={remitosMapaVisibles}
                     usuarios={usuariosEquipo}
                     selectedDriverFilter={mapDriverFilterValue}
                     onSelectDriverFilter={handleMapFilterChange}

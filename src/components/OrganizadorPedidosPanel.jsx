@@ -72,12 +72,16 @@ export default function OrganizadorPedidosPanel({
     const [editandoId, setEditandoId] = useState(null);
     const [guardandoFilaId, setGuardandoFilaId] = useState(null);
     const [horariosDraft, setHorariosDraft] = useState({});
+    const [direccionesDraft, setDireccionesDraft] = useState({});
+    const [ubicandoFilaId, setUbicandoFilaId] = useState(null);
+    const [ubicandoTodos, setUbicandoTodos] = useState(false);
 
     // Estado del viaje que se arma en la columna derecha
     const [paradaIds, setParadaIds] = useState([]);
     const [driverViaje, setDriverViaje] = useState('');
     const [fechaViaje, setFechaViaje] = useState('');
     const [autoDistancia, setAutoDistancia] = useState(true);
+    const [marcarEnCamino, setMarcarEnCamino] = useState(false);
     const [guardandoViaje, setGuardandoViaje] = useState(false);
     const [aviso, setAviso] = useState('');
 
@@ -192,6 +196,32 @@ export default function OrganizadorPedidosPanel({
         [paradas]
     );
 
+    const totalKgViaje = useMemo(
+        () => Math.round(paradas.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 10) / 10,
+        [paradas]
+    );
+
+    const resumenPagoViaje = useMemo(() => {
+        let aCobrarCount = 0;
+        let aCobrarMonto = 0;
+        let pagosCount = 0;
+        for (const r of paradas) {
+            const yaPago = Boolean(r.pago_validado || r.estado_pago === 'pagado' || r.estado_pago === 'bonificado');
+            if (yaPago) {
+                pagosCount += 1;
+            } else {
+                aCobrarCount += 1;
+                aCobrarMonto += Number(r.total) || 0;
+            }
+        }
+        return { aCobrarCount, aCobrarMonto, pagosCount };
+    }, [paradas]);
+
+    const sinCoordsCount = useMemo(
+        () => remitos.filter((r) => !hasCoords(r)).length,
+        [remitos]
+    );
+
     const totalKmViaje = useMemo(
         () => Math.round(mapasViaje.reduce((acc, tr) => acc + (Number(tr.distanciaKm) || 0), 0) * 10) / 10,
         [mapasViaje]
@@ -292,14 +322,90 @@ export default function OrganizadorPedidosPanel({
             };
             if (driverViaje) payload.repartidor_asignado_id = Number(driverViaje);
             if (fechaViaje) payload.fecha_entrega_programada = fechaViaje;
+            if (marcarEnCamino) payload.marcar_en_camino = true;
 
             await client.post('/remitos/ordenar-tramo', payload);
-            mostrarAviso(`✅ Viaje guardado (${paradas.length} paradas). Ya aparece ordenado en Mi Ruta.`);
+            mostrarAviso(
+                marcarEnCamino
+                    ? `✅ Viaje guardado (${paradas.length} paradas) y pasado a "En Camino". Ya aparece ordenado en Mi Ruta.`
+                    : `✅ Viaje guardado (${paradas.length} paradas). Ya aparece ordenado en Mi Ruta.`
+            );
+            setMarcarEnCamino(false);
             if (onUpdated) onUpdated(null);
         } catch (err) {
             mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudo guardar el viaje.'}`);
         } finally {
             setGuardandoViaje(false);
+        }
+    };
+
+    const ubicarSinPinLote = async () => {
+        if (ubicandoTodos || sinCoordsCount === 0) return;
+        setUbicandoTodos(true);
+        try {
+            const { data } = await client.post('/remitos/geocodificar-pendientes', { limite: 40 });
+            const okCount = Number(data?.geocodificados) || 0;
+            const failCount = Number(data?.sin_resultados) || 0;
+            if (okCount > 0) {
+                mostrarAviso(
+                    failCount > 0
+                        ? `📍 Se ubicaron ${okCount} pedido(s) en el mapa (${failCount} requieren revisar la dirección desde ⚙️).`
+                        : `📍 ¡Listo! Se ubicaron ${okCount} pedido(s) en el mapa.`
+                );
+            } else {
+                mostrarAviso('⚠️ No se encontraron pines nuevos automáticamente. Probá corregir la calle/localidad desde ⚙️ en cada pedido.');
+            }
+            if (onUpdated) onUpdated(null);
+        } catch (err) {
+            mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudieron ubicar los pedidos sin pin.'}`);
+        } finally {
+            setUbicandoTodos(false);
+        }
+    };
+
+    const guardarYUbicarDireccion = async (remito) => {
+        const dirActual = remito.direccion_entrega || remito.cliente_direccion || '';
+        const nuevaDir = String(direccionesDraft[remito.id] !== undefined ? direccionesDraft[remito.id] : dirActual).trim();
+        if (!nuevaDir) {
+            mostrarAviso('⚠️ Escribí una dirección (ej: "Calle Altura, Localidad").');
+            return;
+        }
+        setUbicandoFilaId(remito.id);
+        try {
+            const { data } = await client.post(`/remitos/${remito.id}/geocodificar`, {
+                direccion_entrega: nuevaDir,
+                actualizar_cliente: true
+            });
+            if (data?.ok) {
+                if (onUpdated) {
+                    onUpdated({
+                        id: remito.id,
+                        direccion_entrega: data.direccion_entrega || nuevaDir,
+                        cliente_localidad: data.cliente_localidad || remito.cliente_localidad,
+                        lat: data.lat,
+                        lng: data.lng
+                    });
+                }
+                setDireccionesDraft((prev) => {
+                    const copy = { ...prev };
+                    delete copy[remito.id];
+                    return copy;
+                });
+                mostrarAviso(`📍 Dirección guardada y ubicada en el mapa para ${remito.numero}.`);
+            } else {
+                if (onUpdated) {
+                    onUpdated({
+                        id: remito.id,
+                        direccion_entrega: data?.direccion_entrega || nuevaDir,
+                        cliente_localidad: data?.cliente_localidad || remito.cliente_localidad
+                    });
+                }
+                mostrarAviso(`⚠️ ${data?.motivo || 'No se encontró esa dirección en el mapa. Probá agregar la localidad.'}`);
+            }
+        } catch (err) {
+            mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudo ubicar esa dirección.'}`);
+        } finally {
+            setUbicandoFilaId(null);
         }
     };
 
@@ -345,8 +451,13 @@ export default function OrganizadorPedidosPanel({
                 {/* COLUMNA IZQUIERDA — 1. ELEGÍ LOS PEDIDOS */}
                 <div className="stack gap-sm">
                     <div className="card card-pad stack gap-sm" style={{ padding: '12px 14px' }}>
-                        <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--color-primary-dark)' }}>
-                            1. Elegí los pedidos (por dirección)
+                        <div>
+                            <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--color-primary-dark)' }}>
+                                1. Elegí los pedidos (por dirección)
+                            </div>
+                            <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                Tocá una zona arriba y después <strong>+ Sumar →</strong> para armar el viaje. Íconos: <strong>✅</strong> ya entregado · <strong>📲</strong> mandar solo ese por WhatsApp · <strong>⚙️</strong> corregir dirección, chofer u horario.
+                            </div>
                         </div>
 
                         {/* UNA FILA DE BOTONES DE ZONA */}
@@ -375,7 +486,7 @@ export default function OrganizadorPedidosPanel({
                             </button>
                         </div>
 
-                        {/* BUSCADOR + 1 FILTRO + SUMAR ZONA */}
+                        {/* BUSCADOR + 1 FILTRO + SUMAR ZONA + UBICAR SIN PIN */}
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                             <input
                                 type="text"
@@ -392,6 +503,23 @@ export default function OrganizadorPedidosPanel({
                             >
                                 🟡 Sin chofer
                             </button>
+                            {sinCoordsCount > 0 && (
+                                <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    disabled={ubicandoTodos}
+                                    onClick={ubicarSinPinLote}
+                                    style={{
+                                        background: '#FFFBEB',
+                                        color: '#92400E',
+                                        border: '1px solid #FCD34D',
+                                        fontWeight: 700
+                                    }}
+                                    title="Busca automáticamente en el mapa las coordenadas de los pedidos que no tienen pin"
+                                >
+                                    {ubicandoTodos ? 'Buscando…' : `📍 Ubicar ${sinCoordsCount} sin pin`}
+                                </button>
+                            )}
                             {pedidosVisibles.length > 0 && (
                                 <button
                                     type="button"
@@ -403,6 +531,11 @@ export default function OrganizadorPedidosPanel({
                                 </button>
                             )}
                         </div>
+                        {sinCoordsCount > 0 && (
+                            <div className="text-xs muted">
+                                Hay <strong>{sinCoordsCount}</strong> pedido(s) sin pin GPS (quedan al final al ordenar). Tocá <strong>📍 Ubicar {sinCoordsCount} sin pin</strong> para buscarlos automático, o corregí la calle en <strong>⚙️</strong>.
+                            </div>
+                        )}
                     </div>
 
                     {/* LISTA LIMPIA DE PEDIDOS (DIRECCIÓN PRIMERO, NUNCA RECORTADA) */}
@@ -553,11 +686,47 @@ export default function OrganizadorPedidosPanel({
                                             <div style={{
                                                 marginTop: 10,
                                                 paddingTop: 10,
-                                                borderTop: '1px solid var(--color-border)',
-                                                display: 'grid',
-                                                gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
-                                                gap: 8
+                                                borderTop: '1px solid var(--color-border)'
                                             }}>
+                                                <div className="text-xs muted" style={{ marginBottom: 8 }}>
+                                                    💡 Los cambios de chofer, día, horario o zona se guardan al instante. Si la dirección no tiene pin o está mal escrita, corregila abajo y tocá <strong>📍 Guardar y ubicar</strong>.
+                                                </div>
+                                                <div style={{
+                                                    display: 'flex',
+                                                    gap: 6,
+                                                    flexWrap: 'wrap',
+                                                    alignItems: 'flex-end',
+                                                    marginBottom: 10,
+                                                    padding: '8px 10px',
+                                                    borderRadius: 8,
+                                                    background: 'var(--color-surface-sunken)',
+                                                    border: '1px solid var(--color-border)'
+                                                }}>
+                                                    <div className="field" style={{ flex: 1, minWidth: 220 }}>
+                                                        <label>Dirección de entrega (corregir y ubicar en mapa)</label>
+                                                        <input
+                                                            type="text"
+                                                            value={direccionesDraft[r.id] !== undefined ? direccionesDraft[r.id] : (r.direccion_entrega || r.cliente_direccion || '')}
+                                                            disabled={ubicandoFilaId === r.id}
+                                                            placeholder="Ej: Rivadavia 1234, Morón"
+                                                            onChange={(e) => setDireccionesDraft((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                                                        />
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-primary btn-sm"
+                                                        disabled={ubicandoFilaId === r.id}
+                                                        onClick={() => guardarYUbicarDireccion(r)}
+                                                        style={{ fontWeight: 800, whiteSpace: 'nowrap', padding: '7px 12px' }}
+                                                    >
+                                                        {ubicandoFilaId === r.id ? 'Ubicando…' : '📍 Guardar y ubicar'}
+                                                    </button>
+                                                </div>
+                                                <div style={{
+                                                    display: 'grid',
+                                                    gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                                                    gap: 8
+                                                }}>
                                                 <div className="field">
                                                     <label>Chofer</label>
                                                     <select
@@ -636,6 +805,7 @@ export default function OrganizadorPedidosPanel({
                                                         </select>
                                                     </div>
                                                 )}
+                                                </div>
                                             </div>
                                         )}
                                     </div>
@@ -654,7 +824,7 @@ export default function OrganizadorPedidosPanel({
                             </div>
                             <div className="text-xs muted">
                                 {paradas.length > 0
-                                    ? `${totalBultosViaje} bulto(s)${totalKmViaje > 0 ? ` · ~${totalKmViaje} km` : ''}`
+                                    ? `${totalBultosViaje} bulto(s)${totalKgViaje > 0 ? ` · ${totalKgViaje} kg` : ''}${totalKmViaje > 0 ? ` · ~${totalKmViaje} km` : ''}`
                                     : 'Listo para sumar paradas'}
                             </div>
                         </div>
@@ -728,29 +898,56 @@ export default function OrganizadorPedidosPanel({
                         </div>
                     ) : (
                         <>
+                            {/* RESUMEN DE CARGA Y COBRO DEL VIAJE */}
+                            <div style={{
+                                padding: '8px 10px',
+                                borderRadius: 9,
+                                background: '#F8FAFC',
+                                border: '1px solid #E2E8F0',
+                                fontSize: 12,
+                                lineHeight: 1.4
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontWeight: 800, color: '#0F172A' }}>
+                                    <span>
+                                        💵 A cobrar: <span style={{ color: '#B45309' }}>{fmtMoney(resumenPagoViaje.aCobrarMonto)}</span> ({resumenPagoViaje.aCobrarCount} ped.)
+                                    </span>
+                                    <span style={{ color: '#047857' }}>
+                                        ✅ Ya pagos: {resumenPagoViaje.pagosCount}
+                                    </span>
+                                </div>
+                                <div className="text-xs muted" style={{ marginTop: 2 }}>
+                                    Resumen para que el chofer sepa el peso total y cuánto tiene que cobrar en el viaje.
+                                </div>
+                            </div>
+
                             {paradas.length > 1 && (
-                                <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    onClick={() => {
-                                        if (autoDistancia) {
-                                            setAutoDistancia(false);
-                                            mostrarAviso('Modo manual activado: usá ↑/↓ para cambiar el orden.');
-                                        } else {
-                                            ordenarMasCorto();
-                                        }
-                                    }}
-                                    style={{
-                                        justifyContent: 'center',
-                                        fontWeight: 800,
-                                        background: autoDistancia ? '#ECFDF5' : 'var(--color-surface-sunken)',
-                                        color: autoDistancia ? '#047857' : 'var(--color-text)',
-                                        border: autoDistancia ? '1px solid #86EFAC' : '1px solid var(--color-border-strong)'
-                                    }}
-                                    title="Google Maps no reordena solo: este sistema arma los tramos por distancia más corta antes de abrir Maps"
-                                >
-                                    {autoDistancia ? '📏 Auto por distancia: SÍ (clic para manual)' : '⚡ Ordenar por distancia'}
-                                </button>
+                                <div className="stack gap-xs">
+                                    <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() => {
+                                            if (autoDistancia) {
+                                                setAutoDistancia(false);
+                                                mostrarAviso('Modo manual activado: usá ↑/↓ para cambiar el orden.');
+                                            } else {
+                                                ordenarMasCorto();
+                                            }
+                                        }}
+                                        style={{
+                                            justifyContent: 'center',
+                                            fontWeight: 800,
+                                            background: autoDistancia ? '#ECFDF5' : 'var(--color-surface-sunken)',
+                                            color: autoDistancia ? '#047857' : 'var(--color-text)',
+                                            border: autoDistancia ? '1px solid #86EFAC' : '1px solid var(--color-border-strong)'
+                                        }}
+                                        title="Google Maps no reordena solo: este sistema arma los tramos por distancia más corta antes de abrir Maps"
+                                    >
+                                        {autoDistancia ? '📏 Auto por distancia: SÍ (clic para manual)' : '⚡ Ordenar por distancia'}
+                                    </button>
+                                    <div className="text-xs muted">
+                                        Ordena desde <strong>San Isidro 2135 (Ituzaingó)</strong> por recorrido más corto. Google Maps respeta este orden exacto; si usás ↑/↓ pasás a orden manual.
+                                    </div>
+                                </div>
                             )}
 
                             {/* AVISO SIMPLE SI SUPERA 10 PARADAS */}
@@ -935,17 +1132,52 @@ export default function OrganizadorPedidosPanel({
                                         ))}
                                     </div>
                                 ) : null}
+                                <div className="text-xs muted">
+                                    Abre el recorrido exacto saliendo desde San Isidro 2135.
+                                </div>
 
                                 {onEnviarConductor && (
-                                    <button
-                                        type="button"
-                                        className="btn"
-                                        onClick={() => onEnviarConductor(paradas, tituloViaje, driverViaje, mapasViaje)}
-                                        style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', justifyContent: 'center', fontWeight: 800 }}
-                                    >
-                                        📲 Mandar al Chofer (WhatsApp)
-                                    </button>
+                                    <>
+                                        <button
+                                            type="button"
+                                            className="btn"
+                                            onClick={() => onEnviarConductor(paradas, tituloViaje, driverViaje, mapasViaje)}
+                                            style={{ background: '#16A34A', color: '#FFFFFF', border: 'none', justifyContent: 'center', fontWeight: 800 }}
+                                        >
+                                            📲 Mandar al Chofer (WhatsApp)
+                                        </button>
+                                        <div className="text-xs muted">
+                                            Envía dirección, teléfono, productos, pago y links de Google Maps (todo junto o uno por uno).
+                                        </div>
+                                    </>
                                 )}
+
+                                <label style={{
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    gap: 8,
+                                    padding: '7px 9px',
+                                    borderRadius: 8,
+                                    background: marcarEnCamino ? '#FFF7ED' : 'var(--color-surface-sunken)',
+                                    border: marcarEnCamino ? '1px solid #FDBA74' : '1px solid var(--color-border)',
+                                    cursor: 'pointer',
+                                    marginTop: 2
+                                }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={marcarEnCamino}
+                                        onChange={(e) => setMarcarEnCamino(e.target.checked)}
+                                        style={{ marginTop: 2 }}
+                                    />
+                                    <span style={{ fontSize: 12, lineHeight: 1.35 }}>
+                                        <strong style={{ display: 'block', color: marcarEnCamino ? '#9A3412' : 'var(--color-text)' }}>
+                                            🚚 Pasar estas paradas a "En Camino" al guardar
+                                        </strong>
+                                        <span className="muted">
+                                            Tildalo cuando la camioneta ya sale a repartir para actualizar todas las paradas juntas.
+                                        </span>
+                                    </span>
+                                </label>
 
                                 <button
                                     type="button"
@@ -956,6 +1188,9 @@ export default function OrganizadorPedidosPanel({
                                 >
                                     {guardandoViaje ? 'Guardando…' : '💾 Guardar viaje'}
                                 </button>
+                                <div className="text-xs muted">
+                                    Guarda este orden (#1, #2, #3…) y asigna el chofer y día para que lo vea igual en <strong>Mi Ruta</strong>.
+                                </div>
 
                                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, paddingTop: 4 }}>
                                     {onVerMaterialesGrupo && (
@@ -964,6 +1199,7 @@ export default function OrganizadorPedidosPanel({
                                             className="btn btn-ghost btn-sm"
                                             onClick={() => onVerMaterialesGrupo(paradas, tituloViaje)}
                                             style={{ fontWeight: 700, fontSize: 12 }}
+                                            title="Ver la suma total de kilos y productos de este viaje"
                                         >
                                             📦 Qué cargar (kilos)
                                         </button>
@@ -974,10 +1210,14 @@ export default function OrganizadorPedidosPanel({
                                             className="btn btn-ghost btn-sm"
                                             onClick={() => onAbrirHojaA4(paradas.map((p) => p.id))}
                                             style={{ fontWeight: 700, fontSize: 12 }}
+                                            title="Abrir hoja de ruta lista para imprimir en A4"
                                         >
                                             🖨️ Imprimir hoja A4
                                         </button>
                                     )}
+                                </div>
+                                <div className="text-xs muted">
+                                    <strong>Qué cargar</strong> suma kilos solo de este viaje · <strong>Imprimir hoja A4</strong> genera la planilla en papel.
                                 </div>
                             </div>
                         </>

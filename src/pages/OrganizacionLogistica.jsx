@@ -10,11 +10,19 @@ import HojaDeRutaModal from '../components/HojaDeRutaModal';
 import RemitoImprimible from '../components/RemitoImprimible';
 import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
 import EnviarConductorModal from '../components/EnviarConductorModal';
+import GuiaRapidaBox from '../components/GuiaRapidaBox';
 import { getLocalOrderById } from '../db/localDb';
 
 const VISTAS_VALIDAS = ['organizar', 'materiales', 'mapa', 'rutas'];
 const ESTADOS_ACTIVOS_LOGISTICA = new Set(['pendiente', 'en_preparacion', 'esperando_pago', 'en_camino']);
 const DIAS_PEDIDO_VIEJO = 14;
+
+const TAB_AYUDAS = {
+    organizar: '🚚 Elegí pedidos por dirección a la izquierda, armá el viaje a la derecha con orden automático desde San Isidro 2135 y mandalo al chofer o abrí Google Maps.',
+    materiales: '📦 Suma automáticamente los kilos y unidades de todos los pedidos activos (o solo de un viaje) para cargar la camioneta sin que falte nada.',
+    mapa: '🗺️ Visualizá todos los pedidos en el mapa, asigná chofer por zona o corregí un pin arrastrándolo si la dirección no quedó exacta.',
+    rutas: '⭐ Guardá recorridos fijos por zona, día u horario (o pegá links de Google Maps / My Maps) para repetirlos en 1 clic.'
+};
 
 function esPedidoViejo(r, diasMax = DIAS_PEDIDO_VIEJO) {
     const raw = String(r?.fecha || '').slice(0, 10);
@@ -236,6 +244,17 @@ export default function OrganizacionLogistica() {
                 </button>
             </div>
 
+            <GuiaRapidaBox
+                storageKey="logistica_principal"
+                titulo="¿Cómo se usa Logística y Armado de Viajes?"
+                resumen="Todo se arma desde el depósito de San Isidro 2135 (Ituzaingó). En 3 pasos dejás listo el recorrido del chofer:"
+                pasos={[
+                    { titulo: '1. Elegí pedidos a la izquierda', texto: 'Filtrá por zona o buscá por calle. Tocá "+ Sumar →" para agregarlos al viaje (o "✅" si ya se entregó).' },
+                    { titulo: '2. Revisá el orden automático', texto: 'El sistema los ordena por recorrido más corto. Si querés cambiar el orden a mano, usá las flechas ↑ / ↓.' },
+                    { titulo: '3. Guardá o mandá al chofer', texto: 'Tocá "Guardar viaje" (aparece ordenado en Mi Ruta), abrí Google Maps o mandalo por WhatsApp con todos los datos.' }
+                ]}
+            />
+
             {avisoLogistica && (
                 <div
                     className="alert-banner"
@@ -280,6 +299,9 @@ export default function OrganizacionLogistica() {
                     <span>
                         ⚠️ Hay <strong>{remitosViejos.length} pedidos viejos</strong> (de hace más de {DIAS_PEDIDO_VIEJO} días) sin cerrar como entregados —{' '}
                         {mostrarViejos ? 'mostrándolos ahora.' : 'ocultos para no entorpecer.'}
+                        <span style={{ display: 'block', fontSize: 11.5, marginTop: 2, opacity: 0.9 }}>
+                            Se ocultan solos para armar viajes solo con los pedidos actuales. Al marcarlos como entregados <strong>no se duplica stock ni saldos</strong> ya descontados.
+                        </span>
                     </span>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <button
@@ -336,6 +358,20 @@ export default function OrganizacionLogistica() {
                     </button>
                 ))}
             </div>
+
+            {TAB_AYUDAS[vistaActual] && (
+                <div style={{
+                    padding: '7px 12px',
+                    borderRadius: 9,
+                    background: 'var(--color-surface-sunken)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text-muted)',
+                    fontSize: 12.5,
+                    fontWeight: 600
+                }}>
+                    {TAB_AYUDAS[vistaActual]}
+                </div>
+            )}
 
             {loading ? (
                 <div className="card card-pad muted" style={{ textAlign: 'center', padding: 36 }}>
