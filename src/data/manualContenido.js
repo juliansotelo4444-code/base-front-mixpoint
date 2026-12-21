@@ -201,12 +201,12 @@ export const SECCIONES_MANUAL = [
         },
         contenido: [
             {
-                subtitulo: 'Organización por Zona, Día, Franja Horaria y Chofer',
-                detalle: '• Ubicación independiente: accedés desde el menú lateral en **📦 Organización Logística** (`/logistica`), separado de la vista móvil del repartidor.\n• Pestañas de agrupación ("Agrupar por"): elegí entre 📍 Zona (Zona Oeste, CABA, Zona Sur, Zona Norte, Interior / Otros), 📅 Día, ⏰ Franja Horaria o 🚚 Repartidor.\n• Filtros rápidos: Todos, Hoy, Mañana, Sin fecha o Elegir día específico, combinables con filtro de Zona y Franja.\n• Acciones directas por grupo: cada tarjeta grupal permite abrir la ruta del grupo en Google Maps o hacer clic en "📦 Materiales" para ver exactamente cuántos kilos lleva esa zona o camioneta.'
+                subtitulo: 'Tarjetas por Zona / Chofer / Día (sin listas interminables)',
+                detalle: '• Ubicación independiente: accedés desde **📦 Organización Logística** (`/logistica`), separado de la vista móvil del repartidor.\n• Tarjetas lado a lado: todas las zonas (`Zona Oeste`, `CABA`, `Zona Sur`, `Zona Norte`, `Interior / Otros`), choferes o días se ven en una sola fila de tarjetas clicables con cantidad de pedidos, bultos y pendientes sin chofer.\n• Una zona a la vez (o acordeón): al tocar una tarjeta ves solo sus pedidos en filas limpias de 2 líneas. También podés tocar "Ver todos" para verlos en acordeones compactos.\n• Controles por fila sin saturar: asignás chofer en 1 clic, desplegás "📅 Programar" solo en el pedido que necesitás editar (día, franja, hora, zona, ruta fija) o tocás "📲 Al chofer" para enviarle ese pedido completo.'
             },
             {
-                subtitulo: 'Programación Individual y en Lote',
-                detalle: '• Edición por fila: modificá en el acto fecha programada, franja horaria (🌅 Mañana 08 a 12, ☀️ Mediodía 12 a 15, 🌆 Tarde 15 a 19 o 🕐 Todo el día), horario puntual (ej. 10:00 a 12:00), macro-zona y repartidor.\n• Edición en lote: tildá dos o más pedidos para desplegar la barra ámbar "⚡ Programar pedidos seleccionados en lote" y asignarlos todos juntos en un solo guardado.'
+                subtitulo: 'Armar Tramos de Mapa (Google Maps hasta 10 paradas) y Envío al Conductor',
+                detalle: '• Pestaña **🗺️ Armar Tramos y Enviar**: guía visual en 3 pasos.\n  1. Elegí pedidos de una zona, de un chofer, sin chofer o sumá pedidos sueltos.\n  2. Tocá "⚡ Auto-ordenar más corto" desde el Depósito o reordená con ↑/↓ y guardá con "💾 Guardar orden y chofer".\n  3. El sistema separa automáticamente el viaje en **Tramo 1 (1–10)**, **Tramo 2 (11–20)**, etc. (respetando el límite de Google Maps y encadenando cada tramo donde terminó el anterior).\n• **📲 Enviar detalle al conductor (WhatsApp / Copiar)**: disponible desde cualquier zona, tramo o pedido individual. Arma un mensaje listo con **productos y cantidades exactas**, dirección, teléfono del cliente, estado de pago (Pagado/Pendiente), bultos/notas y links de Google Maps. El teléfono de cada chofer se recuerda automáticamente en el navegador.'
             },
             {
                 subtitulo: 'Salida de Materiales Consolidada (Picking en Vivo)',

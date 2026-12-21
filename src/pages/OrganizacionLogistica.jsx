@@ -4,15 +4,17 @@ import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import useKanbanSocket from '../hooks/useKanbanSocket';
 import OrganizadorPedidosPanel from '../components/OrganizadorPedidosPanel';
+import ArmadorTramosPanel from '../components/ArmadorTramosPanel';
 import SalidaMaterialesPanel from '../components/SalidaMaterialesPanel';
 import RutasPredeterminadasPanel from '../components/RutasPredeterminadasPanel';
 import ActiveOrdersMap from '../components/ActiveOrdersMap';
 import HojaDeRutaModal from '../components/HojaDeRutaModal';
 import RemitoImprimible from '../components/RemitoImprimible';
 import EtiquetaDespachoModal from '../components/EtiquetaDespachoModal';
+import EnviarConductorModal from '../components/EnviarConductorModal';
 import { getLocalOrderById } from '../db/localDb';
 
-const VISTAS_VALIDAS = ['organizar', 'materiales', 'rutas', 'mapa'];
+const VISTAS_VALIDAS = ['organizar', 'tramos', 'materiales', 'rutas', 'mapa'];
 
 export default function OrganizacionLogistica() {
     const { tienePermiso } = useAuth();
@@ -27,6 +29,8 @@ export default function OrganizacionLogistica() {
     const [rutasPredeterminadas, setRutasPredeterminadas] = useState([]);
     const [loading, setLoading] = useState(true);
     const [materialesFiltro, setMaterialesFiltro] = useState({ remitos: null, titulo: '' });
+    const [tramosDraft, setTramosDraft] = useState({ remitos: null, titulo: '' });
+    const [conductorModal, setConductorModal] = useState(null); // { remitos, titulo, defaultDriverId, tramosMaps }
     const [hojaDeRutaIds, setHojaDeRutaIds] = useState(null);
     const [filtroMapaDriver, setFiltroMapaDriver] = useState('todos');
     const [remitoImprimir, setRemitoImprimir] = useState(null);
@@ -111,16 +115,8 @@ export default function OrganizacionLogistica() {
         const totalBultos = remitosActivos.reduce((acc, r) => acc + Math.max(1, Number(r.bultos) || 1), 0);
         const totalKg = Math.round(remitosActivos.reduce((acc, r) => acc + (Number(r.peso_kg) || 0), 0) * 100) / 100;
         const programados = remitosActivos.filter((r) => Boolean(r.fecha_entrega_programada)).length;
-        const sinDia = remitosActivos.length - programados;
         const sinRepartidor = remitosActivos.filter((r) => !r.repartidor_asignado_id).length;
-        return {
-            activos: remitosActivos.length,
-            totalBultos,
-            totalKg,
-            programados,
-            sinDia,
-            sinRepartidor
-        };
+        return { activos: remitosActivos.length, totalBultos, totalKg, programados, sinRepartidor };
     }, [remitosActivos]);
 
     const handleMapOrdersChange = useCallback((evt) => {
@@ -130,6 +126,16 @@ export default function OrganizacionLogistica() {
             cargar();
         }
     }, [cargar]);
+
+    const abrirEnviarConductor = useCallback((lista, titulo = '', defaultDriverId = '', tramosMaps = null) => {
+        if (!Array.isArray(lista) || lista.length === 0) return;
+        setConductorModal({ remitos: lista, titulo, defaultDriverId, tramosMaps });
+    }, []);
+
+    const abrirArmarTramos = useCallback((lista, titulo = '') => {
+        setTramosDraft({ remitos: lista, titulo });
+        cambiarVista('tramos');
+    }, [cambiarVista]);
 
     async function abrirDetalleRemito(r) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -145,27 +151,35 @@ export default function OrganizacionLogistica() {
     }
 
     return (
-        <div className="stack gap-lg">
-            {/* CABECERA */}
+        <div className="stack gap-md">
+            {/* CABECERA COMPACTA CON RESUMEN EN 1 LÍNEA (ZONAS VISIBLES SIN SCROLL) */}
             <div className="spread page-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
-                    <h1 style={{ fontSize: 26, fontWeight: 800, margin: 0, color: 'var(--color-primary-dark)' }}>
-                        📦 Organización Logística y Despacho
+                    <h1 style={{ fontSize: 24, fontWeight: 800, margin: 0, color: 'var(--color-primary-dark)' }}>
+                        📦 Organización Logística
                     </h1>
-                    <p className="muted text-sm" style={{ marginTop: 4 }}>
-                        Planificación por Zona / Día / Horario, Salida de Materiales consolidada y Rutas Predeterminadas a Google Maps
-                    </p>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
+                        <span className="badge badge-neutral" style={{ fontWeight: 700 }}>
+                            {kpis.activos} activos · {kpis.totalBultos} bultos · {kpis.totalKg} kg
+                        </span>
+                        <span className={`badge ${kpis.sinRepartidor > 0 ? 'badge-warning' : 'badge-success'}`} style={{ fontWeight: 700 }}>
+                            {kpis.sinRepartidor > 0 ? `🟡 ${kpis.sinRepartidor} sin chofer` : '✅ Todos con chofer'}
+                        </span>
+                        <span className="badge badge-neutral" style={{ fontWeight: 600 }}>
+                            📅 {kpis.programados} prog. · {kpis.activos - kpis.programados} sin día
+                        </span>
+                    </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     {tienePermiso('/deposito-kanban') && (
                         <Link to="/deposito-kanban" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 700 }}>
-                            📋 Depósito Kanban
+                            📋 Depósito
                         </Link>
                     )}
                     {tienePermiso('/mi-ruta') && (
                         <Link to="/mi-ruta" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none', fontWeight: 700 }}>
-                            🚚 Vista Repartidor (Mi Ruta)
+                            🚚 Mi Ruta
                         </Link>
                     )}
                     {tienePermiso('/remitos') && (
@@ -179,61 +193,29 @@ export default function OrganizacionLogistica() {
                 </div>
             </div>
 
-            {/* BARRA DE KPIs LOGÍSTICOS */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
-                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #1A382B' }}>
-                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Pedidos Activos</div>
-                    <div style={{ fontSize: 22, fontWeight: 900, color: '#1A382B', marginTop: 2 }}>{kpis.activos}</div>
-                    <div className="text-xs muted">{kpis.totalBultos} bultos · {kpis.totalKg} kg</div>
-                </div>
-                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #2563EB' }}>
-                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Programados vs Sin Día</div>
-                    <div style={{ fontSize: 20, fontWeight: 900, color: '#1D4ED8', marginTop: 2 }}>
-                        {kpis.programados} prog. · {kpis.sinDia} sin día
-                    </div>
-                    <div className="text-xs muted">Planificación por fecha</div>
-                </div>
-                <div className="card card-pad" style={{
-                    padding: '12px 14px',
-                    borderLeft: `4px solid ${kpis.sinRepartidor > 0 ? '#F59E0B' : '#10B981'}`
-                }}>
-                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Sin Repartidor</div>
-                    <div style={{ fontSize: 22, fontWeight: 900, color: kpis.sinRepartidor > 0 ? '#B45309' : '#047857', marginTop: 2 }}>
-                        {kpis.sinRepartidor}
-                    </div>
-                    <div className="text-xs muted">
-                        {kpis.sinRepartidor > 0 ? 'Pendientes de asignar chofer' : 'Todos los pedidos asignados'}
-                    </div>
-                </div>
-                <div className="card card-pad" style={{ padding: '12px 14px', borderLeft: '4px solid #0D9488' }}>
-                    <div className="text-xs muted" style={{ fontWeight: 700, textTransform: 'uppercase' }}>Rutas Predeterminadas</div>
-                    <div style={{ fontSize: 22, fontWeight: 900, color: '#0F766E', marginTop: 2 }}>{rutasPredeterminadas.length}</div>
-                    <div className="text-xs muted">Plantillas configuradas</div>
-                </div>
-            </div>
-
-            {/* PESTAÑAS PRINCIPALES DEL ÁREA LOGÍSTICA */}
+            {/* 5 PESTAÑAS CORTAS Y CLARAS */}
             <div style={{
                 display: 'flex',
-                gap: 8,
+                gap: 6,
                 flexWrap: 'wrap',
-                padding: 6,
+                padding: 5,
                 borderRadius: 12,
                 background: 'var(--color-surface)',
                 border: '1px solid var(--color-border)'
             }}>
                 {[
-                    { id: 'organizar', label: `🗂️ Organizar (Zona / Día / Horario) (${remitosActivos.length})` },
+                    { id: 'organizar', label: `📍 Pedidos por Zona (${remitosActivos.length})` },
+                    { id: 'tramos', label: '🗺️ Armar Tramos y Enviar' },
                     { id: 'materiales', label: '📦 Salida de Materiales' },
-                    { id: 'rutas', label: `🧭 Rutas Predeterminadas (${rutasPredeterminadas.length})` },
-                    { id: 'mapa', label: '🗺️ Mapa de Asignación' }
+                    { id: 'rutas', label: `🧭 Rutas Fijas (${rutasPredeterminadas.length})` },
+                    { id: 'mapa', label: '🗺️ Mapa' }
                 ].map((tabItem) => (
                     <button
                         key={tabItem.id}
                         type="button"
                         className={`btn btn-sm ${vistaActual === tabItem.id ? 'btn-primary' : 'btn-secondary'}`}
                         onClick={() => cambiarVista(tabItem.id)}
-                        style={{ flex: 1, minWidth: 160, justifyContent: 'center', fontWeight: 800 }}
+                        style={{ flex: 1, minWidth: 140, justifyContent: 'center', fontWeight: 800 }}
                     >
                         {tabItem.label}
                     </button>
@@ -263,6 +245,24 @@ export default function OrganizacionLogistica() {
                                 setMaterialesFiltro({ remitos: lista, titulo });
                                 cambiarVista('materiales');
                             }}
+                            onArmarTramos={abrirArmarTramos}
+                            onEnviarConductor={abrirEnviarConductor}
+                            onVerRemito={abrirDetalleRemito}
+                        />
+                    )}
+
+                    {vistaActual === 'tramos' && (
+                        <ArmadorTramosPanel
+                            remitosActivos={remitosActivos}
+                            remitosIniciales={tramosDraft.remitos}
+                            tituloInicial={tramosDraft.titulo}
+                            usuariosEquipo={usuariosEquipo}
+                            onSaved={() => {
+                                lastLocalMutationRef.current = Date.now();
+                                cargar();
+                            }}
+                            onEnviarConductor={abrirEnviarConductor}
+                            onAbrirHojaA4={(ids) => setHojaDeRutaIds(ids)}
                         />
                     )}
 
@@ -303,6 +303,17 @@ export default function OrganizacionLogistica() {
                 </>
             )}
 
+            {/* MODAL ENVIAR DETALLE AL CONDUCTOR (WHATSAPP / COPIAR) */}
+            <EnviarConductorModal
+                isOpen={Boolean(conductorModal)}
+                onClose={() => setConductorModal(null)}
+                remitos={conductorModal?.remitos || []}
+                titulo={conductorModal?.titulo || ''}
+                usuariosEquipo={usuariosEquipo}
+                defaultDriverId={conductorModal?.defaultDriverId || ''}
+                tramosMaps={conductorModal?.tramosMaps || null}
+            />
+
             {/* MODAL HOJA DE RUTA / PICKING A4 */}
             {Array.isArray(hojaDeRutaIds) && hojaDeRutaIds.length > 0 && (
                 <HojaDeRutaModal
@@ -328,7 +339,6 @@ export default function OrganizacionLogistica() {
                 <EtiquetaDespachoModal
                     remito={etiquetaTarget}
                     onClose={() => setEtiquetaTarget(null)}
-                    onUpdated={() => cargar()}
                 />
             )}
         </div>

@@ -530,3 +530,144 @@ export function buildGoogleMapsTramos(paradas = [], origen = DEPOSITO_MIXPOINT) 
 
     return tramos;
 }
+
+/**
+ * Construye un enlace directo de Google Maps a una única parada.
+ */
+export function buildGoogleMapsSingleStopUrl(remito = {}) {
+    const lat = remito?.lat !== null && remito?.lat !== undefined && remito?.lat !== '' ? Number(remito.lat) : NaN;
+    const lng = remito?.lng !== null && remito?.lng !== undefined && remito?.lng !== '' ? Number(remito.lng) : NaN;
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`;
+    }
+    const dir = String(remito?.direccion_entrega || remito?.cliente_direccion || remito?.cliente_direccion_base || remito?.direccion || '').trim();
+    const loc = String(remito?.cliente_localidad || remito?.localidad || '').trim();
+    if (!dir && !loc) return null;
+    const yaTienePais = /(argentina|buenos aires|caba|capital federal)/i.test(`${dir} ${loc}`);
+    const query = [dir, loc, yaTienePais ? 'Argentina' : 'Buenos Aires, Argentina'].filter(Boolean).join(', ');
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+/**
+ * Ordena por vecino más cercano partiendo de `origen` las paradas con coordenadas
+ * y deja al final aquellas sin coordenadas GPS para que no se pierdan.
+ */
+export function ordenarParadasMixtasDesdeDeposito(remitos = [], origen = DEPOSITO_MIXPOINT) {
+    const lista = Array.isArray(remitos) ? remitos : [];
+    const origLat = Number.isFinite(Number(origen?.lat)) ? Number(origen.lat) : DEPOSITO_MIXPOINT.lat;
+    const origLng = Number.isFinite(Number(origen?.lng)) ? Number(origen.lng) : DEPOSITO_MIXPOINT.lng;
+
+    const conCoords = [];
+    const sinCoords = [];
+
+    for (const r of lista) {
+        const lat = r?.lat !== null && r?.lat !== undefined && r?.lat !== '' ? Number(r.lat) : NaN;
+        const lng = r?.lng !== null && r?.lng !== undefined && r?.lng !== '' ? Number(r.lng) : NaN;
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            conCoords.push({ ...r, lat, lng, _sinCoords: false });
+        } else {
+            sinCoords.push({ ...r, _distKmDesdeAnterior: null, _sinCoords: true });
+        }
+    }
+
+    const ordenados = [];
+    let curLat = origLat;
+    let curLng = origLng;
+    let distanciaKm = 0;
+    const restantes = [...conCoords];
+
+    while (restantes.length > 0) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < restantes.length; i++) {
+            const d = haversineKm(curLat, curLng, restantes[i].lat, restantes[i].lng);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        const [next] = restantes.splice(bestIdx, 1);
+        distanciaKm += bestDist;
+        ordenados.push({
+            ...next,
+            _distKmDesdeAnterior: Math.round(bestDist * 10) / 10
+        });
+        curLat = next.lat;
+        curLng = next.lng;
+    }
+
+    return {
+        ordenados: [...ordenados, ...sinCoords],
+        distanciaKm: Math.round(distanciaKm * 10) / 10,
+        sinCoordsCount: sinCoords.length
+    };
+}
+
+function getDestinoMapsToken(p) {
+    const lat = p?.lat !== null && p?.lat !== undefined && p?.lat !== '' ? Number(p.lat) : NaN;
+    const lng = p?.lng !== null && p?.lng !== undefined && p?.lng !== '' ? Number(p.lng) : NaN;
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return `${lat.toFixed(6)},${lng.toFixed(6)}`;
+    }
+    const dir = String(p?.direccion_entrega || p?.cliente_direccion || p?.cliente_direccion_base || p?.direccion || '').trim();
+    const loc = String(p?.cliente_localidad || p?.localidad || '').trim();
+    if (!dir && !loc) return null;
+    const yaTieneProvincia = /(neuqu[eé]n|c[oó]rdoba|santa fe|mendoza|salta|tucum[aá]n|caba|capital federal|buenos aires|argentina)/i.test(`${dir} ${loc}`);
+    return [dir, loc, yaTieneProvincia ? 'Argentina' : 'Buenos Aires, Argentina'].filter(Boolean).join(', ');
+}
+
+/**
+ * Divide paradas respetando exactamente el orden dado en tramos compatibles con Google Maps (máx. 10 paradas por tramo).
+ */
+export function buildGoogleMapsTramosEnOrden(paradasEnOrden = [], origen = DEPOSITO_MIXPOINT, maxPorTramo = 10) {
+    if (!Array.isArray(paradasEnOrden) || paradasEnOrden.length === 0) return [];
+    const chunkSize = Math.max(2, Math.min(10, Number(maxPorTramo) || 10));
+    const origLat = Number.isFinite(Number(origen?.lat)) ? Number(origen.lat) : DEPOSITO_MIXPOINT.lat;
+    const origLng = Number.isFinite(Number(origen?.lng)) ? Number(origen.lng) : DEPOSITO_MIXPOINT.lng;
+    const origToken = `${origLat},${origLng}`;
+
+    const tramos = [];
+    for (let i = 0; i < paradasEnOrden.length; i += chunkSize) {
+        const slice = paradasEnOrden.slice(i, i + chunkSize);
+        const tokens = slice.map(getDestinoMapsToken).filter(Boolean);
+        const prevParada = i > 0 ? paradasEnOrden[i - 1] : null;
+        const prevToken = prevParada ? getDestinoMapsToken(prevParada) : null;
+        const tramoOrigen = i === 0 ? origToken : (prevToken || origToken);
+
+        let url = null;
+        if (tokens.length > 0) {
+            const destination = tokens[tokens.length - 1];
+            const waypoints = tokens.slice(0, -1);
+            const params = new URLSearchParams({
+                api: '1',
+                origin: tramoOrigen,
+                destination,
+                travelmode: 'driving'
+            });
+            if (waypoints.length > 0) {
+                params.set('waypoints', waypoints.join('|'));
+            }
+            url = `https://www.google.com/maps/dir/?${params.toString()}`;
+        }
+
+        const totalBultos = slice.reduce((acc, p) => acc + Math.max(1, Number(p.bultos) || 1), 0);
+        const totalKg = Math.round(slice.reduce((acc, p) => acc + (Number(p.peso_kg) || 0), 0) * 100) / 100;
+        const origenLabel = i === 0
+            ? 'Depósito Mix Point (Ituzaingó)'
+            : `Continúa desde parada #${i} (${prevParada?.cliente_nombre || prevParada?.numero || 'anterior'})`;
+
+        tramos.push({
+            tramo: tramos.length + 1,
+            desde: i + 1,
+            hasta: i + slice.length,
+            cantidad: slice.length,
+            paradas: slice,
+            totalBultos,
+            totalKg,
+            origenLabel,
+            url
+        });
+    }
+
+    return tramos;
+}
