@@ -43,6 +43,14 @@ async function copiarTextoSeguro(texto) {
     }
 }
 
+function sinAcentos(str) {
+    return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
+
 function hasCoords(r) {
     const lat = r?.lat !== null && r?.lat !== undefined && r?.lat !== '' ? Number(r.lat) : NaN;
     const lng = r?.lng !== null && r?.lng !== undefined && r?.lng !== '' ? Number(r.lng) : NaN;
@@ -65,7 +73,9 @@ export default function ArmadorTramosPanel({
     const [fechaProg, setFechaProg] = useState('');
     const [franjaProg, setFranjaProg] = useState('');
     const [distanciaTotalKm, setDistanciaTotalKm] = useState(null);
-    const [agregarId, setAgregarId] = useState('');
+    const [busquedaDisponibles, setBusquedaDisponibles] = useState('');
+    const [filtroZonaDisp, setFiltroZonaDisp] = useState('todas');
+    const [mostrarDisponibles, setMostrarDisponibles] = useState(false);
     const [guardando, setGuardando] = useState(false);
     const [aviso, setAviso] = useState('');
 
@@ -163,11 +173,31 @@ export default function ArmadorTramosPanel({
         setDriverId(driverDefault || (ordenados.find((r) => r.repartidor_asignado_id)?.repartidor_asignado_id ? String(ordenados.find((r) => r.repartidor_asignado_id).repartidor_asignado_id) : ''));
     };
 
-    const handleAgregarPedido = () => {
-        const target = remitosActivos.find((r) => String(r.id) === String(agregarId));
-        if (!target) return;
-        setParadas((prev) => [...prev, target]);
-        setAgregarId('');
+    const disponiblesFiltrados = useMemo(() => {
+        const qNorm = sinAcentos(busquedaDisponibles);
+        return disponiblesParaAgregar.filter((r) => {
+            if (filtroZonaDisp !== 'todas' && clasificarMacroZona(r) !== filtroZonaDisp) return false;
+            if (!qNorm) return true;
+            return (
+                sinAcentos(r.direccion_entrega).includes(qNorm) ||
+                sinAcentos(r.cliente_direccion).includes(qNorm) ||
+                sinAcentos(r.cliente_localidad).includes(qNorm) ||
+                sinAcentos(r.zona_entrega).includes(qNorm) ||
+                sinAcentos(r.cliente_nombre).includes(qNorm) ||
+                sinAcentos(r.numero).includes(qNorm) ||
+                sinAcentos(r.repartidor_nombre).includes(qNorm)
+            );
+        });
+    }, [disponiblesParaAgregar, busquedaDisponibles, filtroZonaDisp]);
+
+    const listaAbierta = mostrarDisponibles || Boolean(busquedaDisponibles.trim()) || paradas.length === 0;
+
+    const sumarParada = (pedido) => {
+        if (!pedido) return;
+        setParadas((prev) => {
+            if (prev.some((p) => Number(p.id) === Number(pedido.id))) return prev;
+            return [...prev, pedido];
+        });
         setDistanciaTotalKm(null);
     };
 
@@ -319,28 +349,115 @@ export default function ArmadorTramosPanel({
                 </div>
 
                 {disponiblesParaAgregar.length > 0 && (
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--color-border)' }}>
-                        <select
-                            value={agregarId}
-                            onChange={(e) => setAgregarId(e.target.value)}
-                            style={{ flex: 1, minWidth: 240, maxWidth: 460, padding: '6px 10px', fontSize: 13 }}
-                        >
-                            <option value="">+ Agregar otro pedido suelto a este viaje…</option>
-                            {disponiblesParaAgregar.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                    {r.numero} — {r.cliente_nombre} ({clasificarMacroZona(r)})
-                                </option>
-                            ))}
-                        </select>
-                        <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={handleAgregarPedido}
-                            disabled={!agregarId}
-                            style={{ fontWeight: 700 }}
-                        >
-                            + Sumar parada
-                        </button>
+                    <div style={{ paddingTop: 8, borderTop: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <input
+                                type="text"
+                                value={busquedaDisponibles}
+                                onChange={(e) => {
+                                    setBusquedaDisponibles(e.target.value);
+                                    if (!mostrarDisponibles) setMostrarDisponibles(true);
+                                }}
+                                placeholder="🔍 Buscar por dirección, localidad, cliente o remito para sumar…"
+                                style={{ flex: 1, minWidth: 240, padding: '6px 10px', fontSize: 13 }}
+                            />
+                            <select
+                                value={filtroZonaDisp}
+                                onChange={(e) => {
+                                    setFiltroZonaDisp(e.target.value);
+                                    if (!mostrarDisponibles) setMostrarDisponibles(true);
+                                }}
+                                style={{ padding: '6px 10px', fontSize: 12.5, fontWeight: 600 }}
+                            >
+                                <option value="todas">Todas las zonas</option>
+                                {ZONAS_MACRO.map((z) => (
+                                    <option key={z} value={z}>{z}</option>
+                                ))}
+                            </select>
+                            {(busquedaDisponibles || filtroZonaDisp !== 'todas') && (
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => { setBusquedaDisponibles(''); setFiltroZonaDisp('todas'); }}
+                                    style={{ color: 'var(--color-danger)', fontWeight: 700 }}
+                                >
+                                    ✕ Limpiar
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => setMostrarDisponibles((prev) => !prev)}
+                                style={{ fontWeight: 700 }}
+                            >
+                                {listaAbierta ? `▴ Ocultar disponibles (${disponiblesFiltrados.length})` : `▾ Ver disponibles (${disponiblesFiltrados.length})`}
+                            </button>
+                        </div>
+
+                        {listaAbierta && (
+                            <div style={{
+                                maxHeight: 270,
+                                overflowY: 'auto',
+                                border: '1px solid var(--color-border)',
+                                borderRadius: 10,
+                                background: 'var(--color-surface)'
+                            }}>
+                                {disponiblesFiltrados.length === 0 ? (
+                                    <div className="muted text-sm" style={{ padding: 16, textAlign: 'center' }}>
+                                        No hay pedidos disponibles que coincidan con esa búsqueda.
+                                    </div>
+                                ) : (
+                                    disponiblesFiltrados.map((r, i) => {
+                                        const dirDisp = r.direccion_entrega || r.cliente_direccion || 'Sin dirección';
+                                        const locDisp = extraerLocalidadDeDireccion(dirDisp, r.cliente_localidad);
+                                        const zonaDisp = clasificarMacroZona(r);
+                                        const geoDisp = hasCoords(r);
+                                        return (
+                                            <div
+                                                key={r.id}
+                                                style={{
+                                                    padding: '9px 12px',
+                                                    borderTop: i > 0 ? '1px solid var(--color-border)' : 'none',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    gap: 10,
+                                                    flexWrap: 'wrap'
+                                                }}
+                                            >
+                                                <div style={{ minWidth: 220, flex: 1 }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                        <span className="mono text-xs" style={{ fontWeight: 800, color: 'var(--color-primary-dark)' }}>{r.numero}</span>
+                                                        <strong style={{ fontSize: 13 }}>{r.cliente_nombre}</strong>
+                                                        <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>📍 {zonaDisp}</span>
+                                                        <span className="text-xs muted">📦 {Math.max(1, Number(r.bultos) || 1)} bulto(s)</span>
+                                                        <span className={`badge ${r.repartidor_asignado_id ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: 10.5 }}>
+                                                            {r.repartidor_asignado_id ? `🚚 ${r.repartidor_nombre || 'Asignado'}` : '🟡 Sin chofer'}
+                                                        </span>
+                                                    </div>
+                                                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--color-text)', marginTop: 3, lineHeight: 1.35 }}>
+                                                        📍 {dirDisp}{locDisp ? ` · ${locDisp}` : ''}
+                                                        {!geoDisp && (
+                                                            <span className="badge badge-warning" style={{ fontSize: 10, marginLeft: 6 }}>
+                                                                ⚠️ Sin pin GPS
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-primary btn-sm"
+                                                    onClick={() => sumarParada(r)}
+                                                    style={{ fontWeight: 700, flexShrink: 0 }}
+                                                >
+                                                    + Sumar
+                                                </button>
+                                            </div>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
@@ -590,7 +707,7 @@ export default function ArmadorTramosPanel({
                                                                     </span>
                                                                 )}
                                                             </div>
-                                                            <div className="text-xs muted" style={{ marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                            <div className="text-xs muted" style={{ marginTop: 2, lineHeight: 1.35 }}>
                                                                 📍 {dir}{loc ? ` · ${loc}` : ''}
                                                             </div>
                                                         </div>
