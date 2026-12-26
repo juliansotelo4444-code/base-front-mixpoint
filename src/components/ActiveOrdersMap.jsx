@@ -3,6 +3,7 @@ import { MapContainer, TileLayer, Marker, Popup, Tooltip, Polyline, useMap } fro
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import client from '../api/client';
+import GuiaRapidaBox from './GuiaRapidaBox';
 import {
     DEPOSITO_MIXPOINT,
     UNASSIGNED_COLOR,
@@ -762,7 +763,7 @@ export default function ActiveOrdersMap({
     const handleGeocodificarPendientes = async () => {
         if (geocodificando) return;
         setGeocodificando(true);
-        mostrarAviso('🌍 Geocodificando direcciones pendientes con motor Argentina (Georef + Photon + OSM)...', 'info');
+        mostrarAviso('🌍 Buscando en el mapa las direcciones faltantes…', 'info');
         try {
             const { data } = await client.post('/remitos/geocodificar-pendientes', { limite: 50 });
             await cargarDatosInternos();
@@ -775,7 +776,7 @@ export default function ActiveOrdersMap({
                 data.geocodificados > 0 ? 'success' : 'info'
             );
         } catch (err) {
-            mostrarAviso(err.response?.data?.error || 'Error al geocodificar pendientes.', 'error');
+            mostrarAviso(err.response?.data?.error || 'No se pudieron buscar las direcciones faltantes.', 'error');
         } finally {
             setGeocodificando(false);
         }
@@ -783,6 +784,19 @@ export default function ActiveOrdersMap({
 
     return (
         <div className="card" style={{ padding: 16, borderRadius: 14, background: '#FFFFFF', border: '1px solid var(--color-border)' }}>
+            <div style={{ marginBottom: 12 }}>
+                <GuiaRapidaBox
+                    storageKey="mapa_pedidos"
+                    titulo="¿Cómo se usa el Mapa de Pedidos?"
+                    resumen="Mirá de un vistazo dónde está cada pedido y organizá por zona desde el mapa:"
+                    pasos={[
+                        { titulo: '1. Tocá cualquier marca', texto: 'Cada color es un chofer (amarillo = sin chofer). Al tocarla ves el cliente y podés asignarle chofer en 1 clic.' },
+                        { titulo: '2. Corregí una dirección mal ubicada', texto: 'Tocá la marca → "📌 Ajustar ubicación" y arrastrala hasta la esquina o cuadra exacta.' },
+                        { titulo: '3. Asigná una zona entera', texto: 'Usá la barra de abajo para elegir una localidad y un chofer y asignar todos esos pedidos juntos.' }
+                    ]}
+                />
+            </div>
+
             {/* ENCABEZADO Y ACCIONES DEL MAPA */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
                 <div>
@@ -790,7 +804,7 @@ export default function ActiveOrdersMap({
                         🗺️ Mapa Interactivo de Pedidos Activos
                     </h2>
                     <div className="text-xs muted" style={{ marginTop: 2 }}>
-                        {pedidosConCoords.length} en mapa · {pedidosSinCoords.length} sin coordenadas · Hacé clic en un pin para asignar repartidor o corregir ubicación
+                        {pedidosConCoords.length} en mapa · {pedidosSinCoords.length} sin ubicación en mapa · Tocá una marca para asignar chofer o corregir el lugar
                     </div>
                 </div>
 
@@ -805,8 +819,8 @@ export default function ActiveOrdersMap({
                                 style={{ fontWeight: 700 }}
                             >
                                 {geocodificando
-                                    ? '⏳ Geocodificando...'
-                                    : `📍 Geocodificar pendientes (${pedidosSinCoords.length})`}
+                                    ? '⏳ Buscando direcciones...'
+                                    : `📍 Ubicar direcciones faltantes (${pedidosSinCoords.length})`}
                             </button>
                             <button
                                 type="button"

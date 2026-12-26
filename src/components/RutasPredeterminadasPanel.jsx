@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import client from '../api/client';
 import Modal from './Modal';
+import GuiaRapidaBox from './GuiaRapidaBox';
 import { getFechaHoyLocal } from '../utils/fechas';
 import {
     DEPOSITO_MIXPOINT,
@@ -273,6 +274,17 @@ export default function RutasPredeterminadasPanel({
                     + Nueva Ruta Predeterminada
                 </button>
             </div>
+
+            <GuiaRapidaBox
+                storageKey="rutas_fijas"
+                titulo="¿Cómo se usan las Rutas Fijas?"
+                resumen="Sirven para no armar de cero los recorridos que se repiten todas las semanas (ej: Zona Oeste Martes):"
+                pasos={[
+                    { titulo: '1. Creá tus recorridos habituales', texto: 'Tocá "+ Nueva Ruta Predeterminada" para guardar zona, día, horario y paradas fijas.' },
+                    { titulo: '2. Sumá los pedidos del día', texto: 'En cada tarjeta podés vincular todos los pedidos activos de esa zona en 1 clic.' },
+                    { titulo: '3. Abrí en Google Maps', texto: 'Tocá el botón azul para abrir el recorrido armado en Google Maps (o un link propio de My Maps).' }
+                ]}
+            />
 
             {aviso && (
                 <div style={{

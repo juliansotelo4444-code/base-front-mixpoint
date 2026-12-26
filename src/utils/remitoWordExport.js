@@ -2,6 +2,12 @@ import { formatearFecha } from './fechas';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
+const esCantidadDistintaDeUno = (cant) => {
+    if (cant === '' || cant === null || cant === undefined) return false;
+    const n = Number(cant);
+    return Number.isFinite(n) && n > 0 && Math.abs(n - 1) > 1e-9;
+};
+
 function escapeHtml(text) {
     if (text === null || text === undefined) return '';
     return String(text)
@@ -42,16 +48,26 @@ export function exportarRemitoAWord(remito) {
         const unid = escapeHtml(it.unidad_medida || 'kg');
         const pu = fmtMoney(it.precio_unitario);
         const sub = fmtMoney(it.subtotal || (it.cantidad * it.precio_unitario));
+        const destacar = esCantidadDistintaDeUno(cant);
+        const rowStyle = destacar ? ' style="background-color:#FEF08A;"' : '';
+        const borderTd = destacar ? ' border-top:1.5pt solid #111111; border-bottom:1.5pt solid #111111;' : '';
+        const firstTd = destacar ? `${borderTd} border-left:3.5pt solid #111111;` : borderTd;
+        const cantTdStyle = destacar
+            ? `font-family:'Courier New', monospace; font-size:10.5pt; text-align:right; font-weight:bold; background-color:#111111; color:#ffffff;${borderTd}`
+            : `font-family:'Courier New', monospace; font-size:9pt; text-align:right; font-weight:bold;`;
+        const unidStyle = destacar
+            ? `font-size:8.5pt; text-align:center; font-weight:bold;${borderTd}`
+            : `font-size:8.5pt; text-align:center;`;
 
         filasProductos += `
-        <tr>
-            <td style="font-family:'Courier New', monospace; font-size:8.5pt; text-align:center;">${codigo}</td>
-            <td style="font-size:9pt;"><strong>${nombre}</strong>${desc}</td>
-            <td style="font-size:8pt; text-align:center;">${lote}${vto}</td>
-            <td style="font-family:'Courier New', monospace; font-size:9pt; text-align:right; font-weight:bold;">${cant}</td>
-            <td style="font-size:8.5pt; text-align:center;">${unid}</td>
-            <td style="font-family:'Courier New', monospace; font-size:8.5pt; text-align:right;">${pu}</td>
-            <td style="font-family:'Courier New', monospace; font-size:9pt; text-align:right; font-weight:bold;">${sub}</td>
+        <tr${rowStyle}>
+            <td style="font-family:'Courier New', monospace; font-size:8.5pt; text-align:center;${firstTd}">${codigo}</td>
+            <td style="font-size:9pt;${borderTd}"><strong>${nombre}</strong>${desc}</td>
+            <td style="font-size:8pt; text-align:center;${borderTd}">${lote}${vto}</td>
+            <td style="${cantTdStyle}">${cant}</td>
+            <td style="${unidStyle}">${unid}</td>
+            <td style="font-family:'Courier New', monospace; font-size:8.5pt; text-align:right;${borderTd}">${pu}</td>
+            <td style="font-family:'Courier New', monospace; font-size:9pt; text-align:right; font-weight:bold;${borderTd}">${sub}</td>
         </tr>`;
     });
 

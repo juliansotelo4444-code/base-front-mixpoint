@@ -794,7 +794,7 @@ export default function MiRutaReparto() {
                 titulo="¿Cómo se usa Mi Ruta de Reparto?"
                 resumen="Acá ves solo tus paradas para salir a la calle. El orden y los links de Google Maps siempre coinciden:"
                 pasos={[
-                    { titulo: '1. Revisá el orden de paradas', texto: 'Si Logística ya armó el viaje, se respeta ese orden exacto (#1, #2, #3…). Podés cambiarlo a orden por distancia (2-opt).' },
+                    { titulo: '1. Revisá el orden de paradas', texto: 'Si Logística ya armó el viaje, se respeta ese orden exacto (#1, #2, #3…). Podés cambiarlo al camino más corto desde el depósito.' },
                     { titulo: '2. Navegá con Google Maps', texto: 'Tocá el botón azul de arriba para abrir el recorrido completo (si hay más de 10 paradas se divide en Tramo 1 y Tramo 2).' },
                     { titulo: '3. Entregá y avisá', texto: 'En cada tarjeta podés llamar, mandar WhatsApp ("Saliendo" / "Llegando") y marcar entregado con foto y cobro, incluso sin señal.' }
                 ]}
@@ -954,7 +954,7 @@ export default function MiRutaReparto() {
                                 className="btn btn-sm btn-primary"
                                 onClick={() => setModoOrden(ordenEfectivo === 'logistica' ? 'distancia' : 'logistica')}
                                 style={{ fontWeight: 700, padding: '10px 12px', whiteSpace: 'nowrap' }}
-                                title="Alternar entre el orden guardado por Logística y el cálculo automático por distancia más corta (2-opt)"
+                                title="Alternar entre el orden guardado por Logística y el camino más corto desde San Isidro 2135"
                             >
                                 {ordenEfectivo === 'logistica'
                                     ? '🎯 Orden de Logística (cambiar a distancia)'
@@ -966,7 +966,7 @@ export default function MiRutaReparto() {
                         <div className="text-xs muted">
                             {ordenEfectivo === 'logistica'
                                 ? '💡 Respetando el orden exacto (#1, #2, #3…) guardado en Logística. Google Maps abre los tramos en ese mismo orden.'
-                                : '💡 Ordenando automáticamente por recorrido más corto (algoritmo 2-opt) desde San Isidro 2135. Google Maps respeta este orden exacto.'}
+                                : '💡 Ordenando automáticamente por el camino más corto desde San Isidro 2135. Google Maps respeta este orden exacto.'}
                         </div>
                     )}
                 </div>

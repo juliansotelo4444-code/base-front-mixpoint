@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import client from '../api/client';
 import { getFechaHoyLocal, formatearFecha } from '../utils/fechas';
 import {
@@ -84,6 +84,7 @@ export default function OrganizadorPedidosPanel({
     const [marcarEnCamino, setMarcarEnCamino] = useState(false);
     const [guardandoViaje, setGuardandoViaje] = useState(false);
     const [aviso, setAviso] = useState('');
+    const tripPanelRef = useRef(null);
 
     const hoy = getFechaHoyLocal();
 
@@ -296,7 +297,7 @@ export default function OrganizadorPedidosPanel({
         setParadaIds(ordenados.map((p) => Number(p.id)));
         mostrarAviso(
             sinCoordsCount > 0
-                ? `⚡ Ordenado por distancia (~${km} km). ${sinCoordsCount} sin pin GPS quedaron al final.`
+                ? `⚡ Ordenado por distancia (~${km} km). ${sinCoordsCount} sin ubicación en el mapa quedaron al final.`
                 : `⚡ Ordenado por distancia más corta (~${km} km estimados).`
         );
     };
@@ -357,7 +358,7 @@ export default function OrganizadorPedidosPanel({
             }
             if (onUpdated) onUpdated(null);
         } catch (err) {
-            mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudieron ubicar los pedidos sin pin.'}`);
+            mostrarAviso(`⚠️ ${err.response?.data?.error || 'No se pudieron ubicar los pedidos sin dirección en el mapa.'}`);
         } finally {
             setUbicandoTodos(false);
         }
@@ -515,9 +516,9 @@ export default function OrganizadorPedidosPanel({
                                         border: '1px solid #FCD34D',
                                         fontWeight: 700
                                     }}
-                                    title="Busca automáticamente en el mapa las coordenadas de los pedidos que no tienen pin"
+                                    title="Busca automáticamente en el mapa las direcciones de los pedidos que todavía no tienen ubicación"
                                 >
-                                    {ubicandoTodos ? 'Buscando…' : `📍 Ubicar ${sinCoordsCount} sin pin`}
+                                    {ubicandoTodos ? 'Buscando…' : `📍 Ubicar ${sinCoordsCount} faltantes`}
                                 </button>
                             )}
                             {pedidosVisibles.length > 0 && (
@@ -533,7 +534,7 @@ export default function OrganizadorPedidosPanel({
                         </div>
                         {sinCoordsCount > 0 && (
                             <div className="text-xs muted">
-                                Hay <strong>{sinCoordsCount}</strong> pedido(s) sin pin GPS (quedan al final al ordenar). Tocá <strong>📍 Ubicar {sinCoordsCount} sin pin</strong> para buscarlos automático, o corregí la calle en <strong>⚙️</strong>.
+                                Hay <strong>{sinCoordsCount}</strong> pedido(s) sin ubicación en el mapa (quedan al final al ordenar). Tocá <strong>📍 Ubicar {sinCoordsCount} faltantes</strong> para buscarlos solos, o corregí la calle en <strong>⚙️</strong>.
                             </div>
                         )}
                     </div>
@@ -574,7 +575,7 @@ export default function OrganizadorPedidosPanel({
                                                     📍 {dirCompleta}
                                                     {!geoOk && (
                                                         <span className="badge badge-warning" style={{ fontSize: 10, marginLeft: 6, verticalAlign: 'middle' }}>
-                                                            ⚠️ Sin pin
+                                                            ⚠️ Sin ubicación
                                                         </span>
                                                     )}
                                                 </div>
@@ -816,7 +817,7 @@ export default function OrganizadorPedidosPanel({
                 </div>
 
                 {/* COLUMNA DERECHA (FIJA) — 2. EL VIAJE QUE ESTÁS ARMANDO */}
-                <div className="card card-pad stack gap-sm logistica-trip-panel" style={{ border: '2px solid var(--color-primary)' }}>
+                <div ref={tripPanelRef} className="card card-pad stack gap-sm logistica-trip-panel" style={{ border: '2px solid var(--color-primary)' }}>
                     <div className="spread" style={{ gap: 8, flexWrap: 'wrap' }}>
                         <div>
                             <div style={{ fontWeight: 900, fontSize: 16, color: 'var(--color-primary-dark)' }}>
@@ -1061,7 +1062,7 @@ export default function OrganizadorPedidosPanel({
                                                                 <div style={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.25 }}>{dir}</div>
                                                                 <div className="text-xs muted">
                                                                     {p.cliente_nombre} · 📦 {Math.max(1, Number(p.bultos) || 1)}
-                                                                    {p._distKmDesdeAnterior != null ? ` · ~${p._distKmDesdeAnterior} km` : ' · ⚠️ Sin pin'}
+                                                                    {p._distKmDesdeAnterior != null ? ` · ~${p._distKmDesdeAnterior} km` : ' · ⚠️ Sin ubicación'}
                                                                 </div>
                                                             </div>
                                                         </div>
@@ -1224,6 +1225,19 @@ export default function OrganizadorPedidosPanel({
                     )}
                 </div>
             </div>
+
+            {paradas.length > 0 && (
+                <div className="logistica-mobile-jump">
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => tripPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                        style={{ borderRadius: 999, padding: '11px 18px', fontWeight: 800, fontSize: 14 }}
+                    >
+                        🚚 Ver tu viaje ({paradas.length} {paradas.length === 1 ? 'parada' : 'paradas'}) ↓
+                    </button>
+                </div>
+            )}
         </div>
     );
 }

@@ -6,6 +6,12 @@ import { exportarRemitoAWord } from '../utils/remitoWordExport';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
+const esCantidadDistintaDeUno = (cant) => {
+    if (cant === '' || cant === null || cant === undefined) return false;
+    const n = Number(cant);
+    return Number.isFinite(n) && n > 0 && Math.abs(n - 1) > 1e-9;
+};
+
 function chunkItems(items, densidad = 'auto') {
     if (!items || items.length === 0) return [[]];
     const total = items.length;
@@ -307,6 +313,30 @@ function getPrintCss() {
         .remito-table tbody tr:nth-child(even) {
             background: #fbfbfb;
         }
+        .remito-table tbody tr.remito-row-qty-alert {
+            background: #fef08a !important;
+        }
+        .remito-table tbody tr.remito-row-qty-alert td {
+            border-top: 1.5px solid #0f172a !important;
+            border-bottom: 1.5px solid #0f172a !important;
+            color: #0f172a !important;
+            font-weight: 700;
+        }
+        .remito-table tbody tr.remito-row-qty-alert td:first-child {
+            border-left: 4px solid #0f172a !important;
+        }
+        .remito-qty-alert-badge {
+            display: inline-block;
+            background: #0f172a !important;
+            color: #ffffff !important;
+            border: 1.5px solid #0f172a;
+            border-radius: 4px;
+            padding: 1.5px 7px;
+            font-weight: 900;
+            font-size: 12px;
+            line-height: 1.15;
+            letter-spacing: 0.02em;
+        }
         .remito-table tbody tr.remito-row-fill td {
             padding: 5px 7px;
             color: #cbd5e1;
@@ -461,6 +491,10 @@ function getPrintCss() {
             font-size: 9.5px !important;
             line-height: 1.2 !important;
         }
+        .remito-page-a4.compact-mode .remito-qty-alert-badge {
+            font-size: 10.5px !important;
+            padding: 1px 5px !important;
+        }
         .remito-page-a4.compact-mode .remito-qr-img {
             width: 46px !important;
             height: 46px !important;
@@ -579,6 +613,7 @@ export default function RemitoImprimible({ remito, onClose, onAbrirEtiquetas }) 
     if (!remito) return null;
 
     const totalItems = remito.items?.length || 0;
+    const cantDistintaDeUnoCount = (remito.items || []).filter((it) => esCantidadDistintaDeUno(it.cantidad)).length;
     const isCompact = densidad === 'compacto' || (densidad === 'auto' && totalItems > 12);
     const pages = chunkItems(remito.items || [], densidad);
     const fechaFormateada = formatearFecha(remito.fecha || new Date());
@@ -857,7 +892,24 @@ export default function RemitoImprimible({ remito, onClose, onAbrirEtiquetas }) 
                     </div>
 
                     {/* BOTONES DE ACCIÓN */}
-                    <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
+                    <div className="row gap-xs" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                        {cantDistintaDeUnoCount > 0 && (
+                            <span
+                                style={{
+                                    background: '#FEF08A',
+                                    color: '#0F172A',
+                                    border: '1.5px solid #0F172A',
+                                    borderRadius: 999,
+                                    padding: '3px 9px',
+                                    fontSize: 11,
+                                    fontWeight: 800,
+                                    whiteSpace: 'nowrap'
+                                }}
+                                title="Se resaltan las filas con cantidad distinta de 1 para evitar errores al armar y entregar"
+                            >
+                                ⚠️ {cantDistintaDeUnoCount} ítem(s) con cant. ≠ 1 resaltados
+                            </span>
+                        )}
                         <button
                             className="btn btn-primary btn-sm"
                             onClick={handlePrint}
@@ -1081,23 +1133,35 @@ export default function RemitoImprimible({ remito, onClose, onAbrirEtiquetas }) 
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {pageItems.map((it, idx) => (
-                                            <tr key={it.id || idx}>
-                                                <td className="mono text-sm">{it.producto_codigo || `MP-${String(it.producto_id).padStart(3, '0')}`}</td>
-                                                <td>
-                                                    <strong>{it.producto_nombre}</strong>
-                                                    {it.descripcion && <span className="remito-item-desc"> ({it.descripcion})</span>}
-                                                </td>
-                                                <td className="mono text-sm">
-                                                    {it.numero_lote || 'L-GENERAL'}
-                                                    {it.fecha_vencimiento && <div className="muted text-xs">Vto: {it.fecha_vencimiento.slice(0, 10)}</div>}
-                                                </td>
-                                                <td className="mono text-right" style={{ fontWeight: 700 }}>{it.cantidad}</td>
-                                                <td>{it.unidad_medida || 'kg'}</td>
-                                                <td className="mono text-right">{fmtMoney(it.precio_unitario)}</td>
-                                                <td className="mono text-right" style={{ fontWeight: 700 }}>{fmtMoney(it.subtotal || (it.cantidad * it.precio_unitario))}</td>
-                                            </tr>
-                                        ))}
+                                        {pageItems.map((it, idx) => {
+                                            const destacarCant = esCantidadDistintaDeUno(it.cantidad);
+                                            return (
+                                                <tr
+                                                    key={it.id || idx}
+                                                    className={destacarCant ? 'remito-row-qty-alert' : undefined}
+                                                >
+                                                    <td className="mono text-sm">{it.producto_codigo || `MP-${String(it.producto_id).padStart(3, '0')}`}</td>
+                                                    <td>
+                                                        <strong>{it.producto_nombre}</strong>
+                                                        {it.descripcion && <span className="remito-item-desc"> ({it.descripcion})</span>}
+                                                    </td>
+                                                    <td className="mono text-sm">
+                                                        {it.numero_lote || 'L-GENERAL'}
+                                                        {it.fecha_vencimiento && <div className="muted text-xs">Vto: {it.fecha_vencimiento.slice(0, 10)}</div>}
+                                                    </td>
+                                                    <td className="mono text-right" style={{ fontWeight: 700 }}>
+                                                        {destacarCant ? (
+                                                            <span className="remito-qty-alert-badge">{it.cantidad}</span>
+                                                        ) : (
+                                                            it.cantidad
+                                                        )}
+                                                    </td>
+                                                    <td style={destacarCant ? { fontWeight: 800 } : undefined}>{it.unidad_medida || 'kg'}</td>
+                                                    <td className="mono text-right">{fmtMoney(it.precio_unitario)}</td>
+                                                    <td className="mono text-right" style={{ fontWeight: 700 }}>{fmtMoney(it.subtotal || (it.cantidad * it.precio_unitario))}</td>
+                                                </tr>
+                                            );
+                                        })}
 
                                         {/* Filas de relleno estético si hay pocos productos para que el remito no quede vacío */}
                                         {isLastPage && pageItems.length < 7 && Array.from({ length: 7 - pageItems.length }).map((_, fIdx) => (

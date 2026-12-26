@@ -366,8 +366,29 @@ export default function HojaDeRutaModal({ remitoIds, onClose }) {
                                                     {r.cliente_localidad && <span className="muted text-xs">({r.cliente_localidad})</span>}
                                                 </td>
                                                 <td>
-                                                    <div style={{ maxWidth: 240, fontSize: 11, lineHeight: 1.2 }}>
-                                                        {r.items?.map(it => `${it.producto_nombre} x${it.cantidad}${it.unidad_medida}`).join(', ')}
+                                                    <div style={{ maxWidth: 240, fontSize: 11, lineHeight: 1.35 }}>
+                                                        {r.items?.map((it, itemIdx) => {
+                                                            const cantNum = Number(it.cantidad);
+                                                            const destacar = Number.isFinite(cantNum) && cantNum > 0 && Math.abs(cantNum - 1) > 1e-9;
+                                                            return (
+                                                                <span key={it.id || `${r.id}-${it.producto_id}-${itemIdx}`}>
+                                                                    {itemIdx > 0 && ', '}
+                                                                    <span
+                                                                        style={destacar ? {
+                                                                            background: '#FEF08A',
+                                                                            border: '1.5px solid #0F172A',
+                                                                            color: '#0F172A',
+                                                                            fontWeight: 800,
+                                                                            padding: '0 4px',
+                                                                            borderRadius: 3,
+                                                                            display: 'inline-block'
+                                                                        } : undefined}
+                                                                    >
+                                                                        {`${it.producto_nombre} x${it.cantidad}${it.unidad_medida}`}
+                                                                    </span>
+                                                                </span>
+                                                            );
+                                                        })}
                                                     </div>
                                                 </td>
                                                 <td className="text-right mono" style={{ fontWeight: 700, fontSize: 12.5, color: '#15803d' }}>

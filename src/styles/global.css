@@ -825,6 +825,34 @@ table.data-table tbody tr:last-child td { border-bottom: none; }
     background: #faf8f2;
 }
 
+.remito-table tbody tr.remito-row-qty-alert {
+    background: #fef08a !important;
+}
+
+.remito-table tbody tr.remito-row-qty-alert td {
+    border-top: 1.5px solid #0f172a !important;
+    border-bottom: 1.5px solid #0f172a !important;
+    color: #0f172a !important;
+    font-weight: 700;
+}
+
+.remito-table tbody tr.remito-row-qty-alert td:first-child {
+    border-left: 4px solid #0f172a !important;
+}
+
+.remito-qty-alert-badge {
+    display: inline-block;
+    background: #0f172a !important;
+    color: #ffffff !important;
+    border: 1.5px solid #0f172a;
+    border-radius: 4px;
+    padding: 1.5px 7px;
+    font-weight: 900;
+    font-size: 12px;
+    line-height: 1.15;
+    letter-spacing: 0.02em;
+}
+
 .remito-item-desc {
     font-size: 11px;
     color: #666;
@@ -2648,12 +2676,30 @@ html[data-high-visibility="true"] .desktop-topbar .btn-ghost {
     top: 14px;
 }
 
+.logistica-mobile-jump {
+    display: none;
+}
+
 @media (max-width: 960px) {
     .logistica-workspace {
         grid-template-columns: 1fr;
     }
     .logistica-trip-panel {
         position: static;
+    }
+    .logistica-mobile-jump {
+        display: flex;
+        position: fixed;
+        left: 16px;
+        right: 16px;
+        bottom: 72px;
+        z-index: 900;
+        justify-content: center;
+        pointer-events: none;
+    }
+    .logistica-mobile-jump button {
+        pointer-events: auto;
+        box-shadow: 0 10px 24px rgba(26, 56, 43, 0.35);
     }
 }
 

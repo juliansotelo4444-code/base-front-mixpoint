@@ -22,6 +22,12 @@ const REMITOS_VISTA_KEY = 'mixpoint_remitos_vista';
 
 const fmtMoney = (n) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(n || 0);
 
+const esCantidadDistintaDeUno = (cant) => {
+    if (cant === '' || cant === null || cant === undefined) return false;
+    const n = Number(cant);
+    return Number.isFinite(n) && n > 0 && Math.abs(n - 1) > 1e-9;
+};
+
 // Definición de los 7 estados del pipeline de pedidos Mix Point
 export const ESTADOS = {
     pendiente: { label: 'Pendiente', badgeClass: 'badge-status-pendiente', icon: '🟡' },
@@ -2047,10 +2053,25 @@ export default function Remitos() {
 
                         {/* ITEMS DE MERCADERÍA CON EDICIÓN DE PRECIOS */}
                         <div>
-                            <div className="spread" style={{ marginBottom: 8, marginTop: 6 }}>
-                                <label style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-primary-dark)' }}>
-                                    Mercadería a entregar (Edición de precios por bulto/escala habilitada)
-                                </label>
+                            <div className="spread" style={{ marginBottom: 8, marginTop: 6, flexWrap: 'wrap', gap: 8 }}>
+                                <div className="row gap-xs" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                                    <label style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-primary-dark)' }}>
+                                        Mercadería a entregar (Edición de precios por bulto/escala habilitada)
+                                    </label>
+                                    {items.some((it) => esCantidadDistintaDeUno(it.cantidad)) && (
+                                        <span style={{
+                                            background: '#FEF08A',
+                                            color: '#0F172A',
+                                            border: '1.5px solid #D97706',
+                                            borderRadius: 999,
+                                            padding: '2px 9px',
+                                            fontSize: 11.5,
+                                            fontWeight: 800
+                                        }}>
+                                            ⚠️ {items.filter((it) => esCantidadDistintaDeUno(it.cantidad)).length} ítem(s) con cantidad ≠ 1
+                                        </span>
+                                    )}
+                                </div>
                                 <button type="button" className="btn btn-secondary btn-sm" onClick={agregarItem}>
                                     <IconPlus /> Agregar producto
                                 </button>
@@ -2060,9 +2081,18 @@ export default function Remitos() {
                                 {items.map((it, i) => {
                                     const prod = productos.find(p => p.id === Number(it.producto_id));
                                     const excedeStock = prod && Number(it.cantidad) > Number(prod.stock_actual);
+                                    const cantResaltada = esCantidadDistintaDeUno(it.cantidad);
 
                                     return (
-                                        <div key={it._rowKey || `new_${i}`} className="item-row-card">
+                                        <div
+                                            key={it._rowKey || `new_${i}`}
+                                            className="item-row-card"
+                                            style={cantResaltada ? {
+                                                background: '#FFFBEB',
+                                                border: '1.5px solid #F59E0B',
+                                                borderLeft: '5px solid #D97706'
+                                            } : undefined}
+                                        >
                                             <div className="item-row-header">
                                                 <div className="item-row-product">
                                                     <ProductPicker
@@ -2084,7 +2114,22 @@ export default function Remitos() {
                                             </div>
                                             <div className="item-row-details">
                                                 <div className="item-col-cant">
-                                                    <label className="text-xs muted">Cantidad ({prod?.unidad_medida || 'kg'})</label>
+                                                    <label className="text-xs muted">
+                                                        Cantidad ({prod?.unidad_medida || 'kg'})
+                                                        {cantResaltada && (
+                                                            <span style={{
+                                                                marginLeft: 6,
+                                                                background: '#0F172A',
+                                                                color: '#FFFFFF',
+                                                                borderRadius: 4,
+                                                                padding: '1px 6px',
+                                                                fontSize: 10.5,
+                                                                fontWeight: 800
+                                                            }}>
+                                                                ⚠️ ≠ 1
+                                                            </span>
+                                                        )}
+                                                    </label>
                                                     <input
                                                         type="number"
                                                         step="0.01"
@@ -2095,7 +2140,16 @@ export default function Remitos() {
                                                             width: '100%',
                                                             padding: '7px 9px',
                                                             borderRadius: 6,
-                                                            border: `1px solid ${excedeStock && !permitirSinStock ? 'var(--color-danger)' : 'var(--color-border-strong)'}`
+                                                            border: excedeStock && !permitirSinStock
+                                                                ? '2px solid var(--color-danger)'
+                                                                : cantResaltada
+                                                                    ? '2px solid #D97706'
+                                                                    : '1px solid var(--color-border-strong)',
+                                                            ...(cantResaltada ? {
+                                                                background: '#FEF08A',
+                                                                fontWeight: 900,
+                                                                color: '#0F172A'
+                                                            } : {})
                                                         }}
                                                     />
                                                 </div>
@@ -2429,16 +2483,40 @@ export default function Remitos() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {detalle.items.map(it => (
-                                        <tr key={it.id}>
-                                            <td className="mono text-sm">{it.producto_codigo || `MP-${it.producto_id}`}</td>
-                                            <td><strong>{it.producto_nombre}</strong></td>
-                                            <td className="mono text-xs muted">{it.numero_lote || 'L-GENERAL'}</td>
-                                            <td className="text-right mono">{it.cantidad} {it.unidad_medida}</td>
-                                            <td className="text-right mono">{fmtMoney(it.precio_unitario)}</td>
-                                            <td className="text-right mono" style={{ fontWeight: 600 }}>{fmtMoney(it.subtotal)}</td>
-                                        </tr>
-                                    ))}
+                                    {detalle.items.map(it => {
+                                        const destacarCant = esCantidadDistintaDeUno(it.cantidad);
+                                        return (
+                                            <tr
+                                                key={it.id}
+                                                style={destacarCant ? {
+                                                    background: '#FEF08A',
+                                                    borderLeft: '4px solid #0F172A'
+                                                } : undefined}
+                                            >
+                                                <td className="mono text-sm">{it.producto_codigo || `MP-${it.producto_id}`}</td>
+                                                <td><strong>{it.producto_nombre}</strong></td>
+                                                <td className="mono text-xs muted">{it.numero_lote || 'L-GENERAL'}</td>
+                                                <td className="text-right mono">
+                                                    {destacarCant ? (
+                                                        <span style={{
+                                                            display: 'inline-block',
+                                                            background: '#0F172A',
+                                                            color: '#FFFFFF',
+                                                            borderRadius: 4,
+                                                            padding: '2px 7px',
+                                                            fontWeight: 900
+                                                        }}>
+                                                            {it.cantidad} {it.unidad_medida}
+                                                        </span>
+                                                    ) : (
+                                                        `${it.cantidad} ${it.unidad_medida}`
+                                                    )}
+                                                </td>
+                                                <td className="text-right mono">{fmtMoney(it.precio_unitario)}</td>
+                                                <td className="text-right mono" style={{ fontWeight: 600 }}>{fmtMoney(it.subtotal)}</td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
@@ -2815,9 +2893,18 @@ export default function Remitos() {
                             <div className="stack gap-sm">
                                 {editItems.map((it, i) => {
                                     const prod = productos.find(p => p.id === Number(it.producto_id));
+                                    const cantResaltada = esCantidadDistintaDeUno(it.cantidad);
 
                                     return (
-                                        <div key={it._rowKey || `edit_${i}`} className="item-row-card">
+                                        <div
+                                            key={it._rowKey || `edit_${i}`}
+                                            className="item-row-card"
+                                            style={cantResaltada ? {
+                                                background: '#FFFBEB',
+                                                border: '1.5px solid #F59E0B',
+                                                borderLeft: '5px solid #D97706'
+                                            } : undefined}
+                                        >
                                             <div className="item-row-header">
                                                 <div className="item-row-product">
                                                     <ProductPicker
@@ -2839,14 +2926,39 @@ export default function Remitos() {
                                             </div>
                                             <div className="item-row-details">
                                                 <div className="item-col-cant">
-                                                    <label className="text-xs muted">Cantidad ({prod?.unidad_medida || 'kg'})</label>
+                                                    <label className="text-xs muted">
+                                                        Cantidad ({prod?.unidad_medida || 'kg'})
+                                                        {cantResaltada && (
+                                                            <span style={{
+                                                                marginLeft: 6,
+                                                                background: '#0F172A',
+                                                                color: '#FFFFFF',
+                                                                borderRadius: 4,
+                                                                padding: '1px 6px',
+                                                                fontSize: 10.5,
+                                                                fontWeight: 800
+                                                            }}>
+                                                                ⚠️ ≠ 1
+                                                            </span>
+                                                        )}
+                                                    </label>
                                                     <input
                                                         type="number"
                                                         step="0.01"
                                                         placeholder="Cantidad"
                                                         value={it.cantidad}
                                                         onChange={e => actualizarCantidadEdit(i, e.target.value)}
-                                                        style={{ width: '100%', padding: '7px 9px', borderRadius: 6, border: '1px solid var(--color-border-strong)' }}
+                                                        style={{
+                                                            width: '100%',
+                                                            padding: '7px 9px',
+                                                            borderRadius: 6,
+                                                            border: cantResaltada ? '2px solid #D97706' : '1px solid var(--color-border-strong)',
+                                                            ...(cantResaltada ? {
+                                                                background: '#FEF08A',
+                                                                fontWeight: 900,
+                                                                color: '#0F172A'
+                                                            } : {})
+                                                        }}
                                                         required
                                                     />
                                                 </div>
